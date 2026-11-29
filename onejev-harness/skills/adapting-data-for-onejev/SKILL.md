@@ -1,124 +1,124 @@
 ---
 name: adapting-data-for-onejev
-description: Use when a user's dataset (jsonl, csv, chat logs, a directory of split files, soft or hard labels, OneJev rows or not) must become a OneJev training experiment — before the first ojh run on new data, when it is unclear which field is the label, group, consistency or split, when there is no validation set, or when ojh prepare / plan-only rejects the rows. 认数据、写适配器、写 exp.yaml、切 select/report。
+description: Use when a user's dataset (jsonl, csv, chat logs, a directory of split files, soft or hard labels, OneJev rows or not) must become a OneJev training experiment — before the first ojh run on new data, when it is unclear which field is the label, group, consistency or split, when there is no validation set, or when ojh prepare / plan-only rejects the rows. Reading the data, writing the adapter, writing exp.yaml, splitting select/report.
 ---
 
-# 把数据变成 OneJev 实验
+# Turning data into a OneJev experiment
 
-## 概览
+## Overview
 
-认数据、写适配器、填 `exp.yaml` 都在这个 skill 里做，不在代码里。`ojh inspect` 只给事实，判断由你做；**标签含义和判定问题由用户确认**。产出放在实验工作区（位置见 `training-with-onejev`，不在本 repo 里）：
+Reading the data, writing the adapter and filling in `exp.yaml` all happen in this skill, not in code. `ojh inspect` only gives facts; the judgement is yours; **the label meaning and the decision question are confirmed by the user**. The outputs go in the experiment workspace (its location is in `training-with-onejev`; not inside this repo):
 
 ```
-<工作区>/exp.yaml      # 必有
-<工作区>/adapter.py    # 数据不是 OneJev 行时
-<工作区>/splits.json   # 用 ojh make-split 切分时
+<workspace>/exp.yaml      # always
+<workspace>/adapter.py    # when the data are not OneJev rows
+<workspace>/splits.json   # when split with ojh make-split
 ```
 
-## 步骤
+## Steps
 
-1. **看事实**：`ojh inspect <数据位置> --json`。每个文件给出：行数、字段路径的类型和填充率（`fields`）、低基数字段的取值计数（`values`）、[0,1] 数值（`unit_interval`）、文本字段（`text_like`）、样例（`samples`）、split 列（`split_columns`）、文件名提示（`name_hint`）、split 文件结构（`split_file`）、是否已是 OneJev 行（`onejev.passes`）。test 文件和 test 行它只报行数，不给字段和样例。
-2. **按下面的判定表定格式**；细节和小例子见同目录 `formats.md`。
-3. **问用户**（推不出来的，一次问完，见“必须问用户”）。
-4. **写适配器**（已是 OneJev 行就不用写）。
-5. **需要时切分**：`ojh make-split`。
-6. **填 `exp.yaml`**：从 `<repo>/examples/exp.template.yaml` 复制到工作区再改。
-7. **自测**：小样本 `ojh prepare` → 全量 `ojh prepare` → 回 `training-with-onejev` 的 `ojh run`。
+1. **Look at the facts**: `ojh inspect <data location> --json`. For each file it gives: row count, types and fill rates of the field paths (`fields`), value counts of low-cardinality fields (`values`), numbers in [0,1] (`unit_interval`), text fields (`text_like`), samples (`samples`), split columns (`split_columns`), file name hints (`name_hint`), split file structure (`split_file`), and whether the rows are already OneJev rows (`onejev.passes`). For test files and test rows it reports only row counts, no fields or samples.
+2. **Decide the format with the decision table below**; details and small examples are in `formats.md` in the same directory.
+3. **Ask the user** (whatever can't be inferred, all in one go; see "Must ask the user").
+4. **Write the adapter** (not needed when the data are already OneJev rows).
+5. **Split when needed**: `ojh make-split`.
+6. **Fill in `exp.yaml`**: copy `<repo>/examples/exp.template.yaml` into the workspace and edit it there.
+7. **Self-test**: small-sample `ojh prepare` → full `ojh prepare` → back to `ojh run` in `training-with-onejev`.
 
-## 判定表
+## Decision table
 
-| inspect 看到的 | 判断 | 做法 |
+| What inspect shows | Judgement | What to do |
 |---|---|---|
-| `onejev.passes: true` | 已是 OneJev 行 | `data.adapter: onejev_rows`，不写代码 |
-| 有 `messages`（role/content 列表）+ 一个标签字段 | 对话 + 标签 | `state.messages` 直接用 `messages` |
-| 一个文本字段（prompt/text/question…）+ 标签字段，jsonl 或 csv | 文本 + 标签 | `state.messages = [{"role": "user", "content": 文本}]` |
-| 一个文件，`split_columns` 非空（train/val/test） | 单文件带 split 列 | 同一文件既作 `data.train` 又作评测集，用 `adapter_args` 告诉适配器取哪个 split，见 `formats.md` |
-| 多个文件，`name_hint` 是 train/validation/test | 按文件名分 | train → `data.train`，val/dev → `data.eval`；**test 文件不写进配置** |
-| 只有一份数据，没有 split 列也没有验证集 | 缺验证集 | `ojh make-split --mode holdout` 切出 `train.jsonl`/`val.jsonl` 两个文件；没有 test 就不造 test |
-| 有验证集但没有 select/report 切分 | 缺 report | 验证集够大（约 ≥200 行）时 `--mode select-report`；太小就不切，全部算 select，并告诉用户 |
-| 标签是 [0,1] 的小数 | 软标签 | `target = {"yes": p, "no": 1 - p}` |
-| 标签是 0/1、true/false、两种字符串 | 硬标签 | `target = {"yes": 1.0, "no": 0.0}` 或反过来，按用户确认的正类 |
-| 标签多于两类 | 非二分类 | `choice`/`score` 题型，并需要评测插件（`plugins/README.md`）；先和用户确认任务 |
+| `onejev.passes: true` | Already OneJev rows | `data.adapter: onejev_rows`, no code |
+| `messages` (a role/content list) + a label field | Conversation + label | `state.messages` uses `messages` directly |
+| One text field (prompt/text/question…) + a label field, jsonl or csv | Text + label | `state.messages = [{"role": "user", "content": text}]` |
+| One file, `split_columns` non-empty (train/val/test) | Single file with a split column | The same file is both `data.train` and an eval set; `adapter_args` tells the adapter which split to take, see `formats.md` |
+| Several files, `name_hint` is train/validation/test | Split by file name | train → `data.train`, val/dev → `data.eval`; **the test file does not go into the config** |
+| Only one dataset, with no split column and no validation set | No validation set | `ojh make-split --mode holdout` cuts it into two files, `train.jsonl`/`val.jsonl`; when there is no test, don't make one |
+| A validation set but no select/report split | No report part | When the validation set is large enough (about ≥200 rows), `--mode select-report`; when it is too small, don't split: all of it counts as select, and tell the user |
+| Labels are decimals in [0,1] | Soft labels | `target = {"yes": p, "no": 1 - p}` |
+| Labels are 0/1, true/false or two strings | Hard labels | `target = {"yes": 1.0, "no": 0.0}` or the reverse, by the positive class the user confirmed |
+| More than two label classes | Not binary | `choice`/`score` question type, and an evaluator plugin is needed (`plugins/README.md`); confirm the task with the user first |
 
-**分组字段**（`fields.group`）：类别、来源、主题、模板一类的低基数字段（inspect 的取值计数里找）。用于分组先验基线和类内 AUC。
+**Group field** (`fields.group`): a low-cardinality field such as a category, source, topic or template (look in inspect's value counts). Used for the group prior baseline and the within-group AUC.
 
-**切分用的组**（`make-split --group`）：同一题、同一模板、同一对话的行必须在同一边。有最细的“同源”字段就用它；只有粗类别（如几到几十个取值的 `source`）时，它照样做 `fields.group`，但切分用哪个组要问用户：按类别整组切（测类别外泛化），还是用 id 当组（逐行随机切）。
+**Groups for splitting** (`make-split --group`): rows of the same question, the same template or the same conversation must be on the same side. If there is a finest "same origin" field, use it; when there is only a coarse category (such as a `source` with a few to a few dozen values), it still serves as `fields.group`, but ask the user which grouping to split by: whole categories (testing generalization beyond the categories), or the id as the group (a random split by row).
 
-**一致比例字段**（`fields.consistency`）：每题“判正类是对的”的比例，例如多次采样中一致的比例 `meta.f`。来源：一个 [0,1] 数值字段，含义由用户确认；软标签本身就是这个比例时，用同一个值。硬标签训练、另有比例字段时（如 majority 标签 + `meta.f`），比例放 `meta` 里填进 `fields.consistency`。没有就不填，只是少了预算下的承接率和 oracle。
+**Consistency field** (`fields.consistency`): per question, the fraction for which "judging it positive is right", e.g. the consistent fraction over several samples, `meta.f`. Source: a numeric field in [0,1] whose meaning the user confirms; when the soft label is itself that fraction, use the same value. When training on hard labels with a separate fraction field (e.g. majority labels + `meta.f`), put the fraction in `meta` and name it in `fields.consistency`. When there is none, leave it out; you only lose the share at budget and the oracle.
 
-## 必须问用户（推不出来时，一次问完）
+## Must ask the user (when it can't be inferred, all in one go)
 
-拿下面的模板发给用户，等确认后再写适配器：
+Send the user this template and wait for confirmation before writing the adapter:
 
 ```
-数据：<文件和行数>；标签字段 <label>，取值 <值: 条数, ...>
-1. 正类（yes）是 <label = ?>，含义是：<……>。对吗？
-2. 模型看到的判定问题（instructions）拟为：
-   “<根据上面的内容判断：……？>”
-   yes 表示：<……>；no 表示：<……>
-   可以直接用，或请改。
-3. 分组字段用 <source>（<k> 个取值）——用于分组基线和类内 AUC。对吗？
-4. 一致比例字段：<无 / meta.f（含义……）>
-5. 切分：<已有 val / 从全部数据按 <组字段> 切 <比例，建议 0.1–0.2> 做 val / val 再对半分 select、report>
-6. 工作区：<路径>
+Data: <files and row counts>; label field <label>, values <value: count, ...>
+1. The positive class (yes) is <label = ?>, meaning: <…>. Correct?
+2. The decision question the model sees (instructions) is proposed as:
+   "<Based on the content above, decide: …?>"
+   yes means: <…>; no means: <…>
+   Use it as it is, or edit it.
+3. Group field: <source> (<k> values), used for the group baseline and the within-group AUC. Correct?
+4. Consistency field: <none / meta.f (meaning …)>
+5. Split: <existing val / val cut from all the data by <group field> at <fraction, 0.1–0.2 suggested> / val halved again into select and report>
+6. Workspace: <path>
 ```
 
-只在第 3–5 项确实有歧义时才问它们；第 1、2 项除非数据里已写明（例如已是 OneJev 行），否则都要问。用户的回答写成 `exp.yaml` 里的注释。
+Ask items 3–5 only when they are genuinely ambiguous; items 1 and 2 must always be asked, unless the data already states them (e.g. they are already OneJev rows). Write the user's answers as comments in `exp.yaml`.
 
-## 写适配器
+## Writing the adapter
 
-- 复制 `<repo>/adapters/template.py` 到 `<工作区>/adapter.py`，实现 `adapt(path, **args) -> Iterator[dict]`：读一个源文件，逐行 yield OneJev 行。`exp.yaml` 里写 `data.adapter: ./adapter.py`（相对 `exp.yaml`）。适配器文件的 sha256 和参数都记进 lock；prepare 之后再改适配器，resolve 会报错，要重新 prepare。
-- 参数：`data.adapter_args`（所有文件）、`data.train_adapter_args`（训练文件）、`data.eval.<集名>.adapter_args`（该评测集），后两者合并在前者之上，以 `adapt(path, **args)` 传入。用它区分同一文件的不同角色（如 `{split: val}`），不要靠文件名或符号链接。
-- OneJev 行：`id`、`state`、`question`、`target`、`meta`、`split`（字段表见 `formats.md`）。
-- `question` 对每行都相同：`{"type": "noul", "instructions": <用户确认的问题>, "criteria": {"true": <答“是”的说明>, "false": <答“否”的说明>}}`；`target` 用 `{"yes": p, "no": 1 - p}`。noul 的 `criteria` 键是 `true`/`false`，`target` 的键是 `yes`/`no`，不要混（见 `formats.md` 的表）。
-- `split`：训练文件的行写 `"train"`（示例配方用 `--split train` 取训练行），评测文件的行写 `"val"`。
-- `id`：数据里有唯一的 id 列（`id`、`qid`、`meta.uid` 等）就用它的**文本**作 id（`str(...)`；`"0007"` 保持 `"0007"`），切分时把同一列传给 `ojh make-split --id <字段>`；没有就派生稳定的 id（如 `<文件名>:<行号>`，或文本的哈希），这时不能用 make-split 按原始文件切。train 和评测集之间不能重复。
-- 分组字段、一致比例字段放进 `meta`。
-- **确定性**：不用随机数、时间、无序的 set/dict 遍历；同一文件每次产出同样的行和顺序。
-- **不重新打标签**：只按用户确认的映射换写法。缺标签的行跳过，并把条数告诉用户；不要补、不要猜。
-- **不读 test**：不 yield split 以 `test` 开头的行，不打开 test 文件（inspect 已经替你挡住了 test 的字段和样例，不要绕过它去看）。
+- Copy `<repo>/adapters/template.py` to `<workspace>/adapter.py` and implement `adapt(path, **args) -> Iterator[dict]`: read one source file and yield OneJev rows one by one. In `exp.yaml` write `data.adapter: ./adapter.py` (relative to `exp.yaml`). The adapter file's sha256 and its args are both recorded in the lock; if the adapter changes after prepare, resolve fails, and you have to prepare again.
+- Args: `data.adapter_args` (all files), `data.train_adapter_args` (the training file), `data.eval.<set name>.adapter_args` (that eval set); the latter two are merged on top of the former and passed as `adapt(path, **args)`. Use them to tell apart the roles of one file (e.g. `{split: val}`), not file names or symlinks.
+- OneJev rows: `id`, `state`, `question`, `target`, `meta`, `split` (field table in `formats.md`).
+- `question` is the same for every row: `{"type": "noul", "instructions": <the question the user confirmed>, "criteria": {"true": <what a "yes" answer means>, "false": <what a "no" answer means>}}`; `target` is `{"yes": p, "no": 1 - p}`. noul's `criteria` keys are `true`/`false` and `target`'s keys are `yes`/`no`; don't mix them up (see the table in `formats.md`).
+- `split`: rows of the training file get `"train"` (the example recipes take training rows with `--split train`), rows of eval files get `"val"`.
+- `id`: when the data has a unique id column (`id`, `qid`, `meta.uid` and so on), use its **text** as the id (`str(...)`; `"0007"` stays `"0007"`), and pass the same column to `ojh make-split --id <field>` when splitting; otherwise derive a stable id (e.g. `<file name>:<line number>`, or a hash of the text), and then make-split can't split the raw file. Ids must not repeat between train and the eval sets.
+- Put the group field and the consistency field in `meta`.
+- **Deterministic**: no random numbers, no time, no iteration over unordered sets/dicts; the same file yields the same rows in the same order every time.
+- **No relabeling**: only rewrite by the mapping the user confirmed. Skip rows with a missing label and tell the user how many; don't fill them in, don't guess.
+- **Don't read test**: don't yield rows whose split starts with `test`, don't open test files (inspect already keeps test fields and samples from you; don't go around it to look).
 
-## 切分：`ojh make-split`
+## Splitting: `ojh make-split`
 
 ```bash
-# 没有验证集：从训练文件按组切出 val，--out 是目录
-ojh make-split --mode holdout --out <工作区>/holdout --group <组字段> --frac <val 比例> <训练文件>
-# 有验证集：按组分 select / report，--out 是切分文件
-ojh make-split --mode select-report --out <工作区>/splits.json --group <组字段> --id <id 字段> <集名>=<val 文件>
+# No validation set: cut val out of the training file by group; --out is a directory
+ojh make-split --mode holdout --out <workspace>/holdout --group <group field> --frac <val fraction> <training file>
+# With a validation set: split into select / report by group; --out is the split file
+ojh make-split --mode select-report --out <workspace>/splits.json --group <group field> --id <id field> <set name>=<val file>
 ```
 
-- 两种模式都按组切（同一组永远在同一边），默认 `--seed 20261115 --frac 0.5`，确定性。不要另写切分脚本，不要换 seed 挑结果。已有的输出不会被覆盖：参数变了就换个输出位置。
-- `--group` 是**原始行**上的点分字段（如 `source`），不是 `meta.source`；缺这个字段的行会报错。
-- **holdout**：`--frac` 是 val 的比例，默认 0.5 偏大，按用户在问题 5 里确认的比例传。`--out` 是目录（写成 `.json` 会被拒绝），里面是 `train.jsonl`、`val.jsonl`（原样复制的行，id 不加不改；源文件是 csv 时单元格是文本：`label` 是 `"1"` 不是整数，适配器写 `r["label"] == "1"` 或 `float(r["label"])`，不要写 `== 1`，否则每行都会被标成 0）和 `manifest.json`。`data.train` 指 `<out>/train.jsonl`，`data.eval.val.train_labels` 指 `<out>/val.jsonl`，适配器用同一套规则读这两个 jsonl（源文件是 csv 时也要按 jsonl 读）。val 全部算 select（没有 report），汇报时说明。
-- **select-report**：每个文件是一个评测集，集名取文件名主干或 `名字=路径`，要和 `data.eval` 的键一致；输出填进 `data.split_file`。`--id <点分字段>`（默认 `id`）指出原始行里的 id 列，make-split 按文本写入，适配器必须产出同样的文本作行 id；原始的 csv、chat jsonl 都可以直接切，不要先转成 OneJev 行（那样会绕过适配器文件、`adapter_args` 和 lock 里的适配器 sha256）。原始数据没有任何 id 列时：不切，全部算 select，并告诉用户。
+- Both modes split by group (a group always stays on one side), with defaults `--seed 20261115 --frac 0.5`, deterministically. Don't write your own split script, and don't change the seed to pick a result. Existing outputs are never overwritten: if the arguments change, use another output location.
+- `--group` is a dotted field on the **raw rows** (e.g. `source`), not `meta.source`; a row missing the field is an error.
+- **holdout**: `--frac` is the val fraction; the default 0.5 is too large, so pass the fraction the user confirmed in question 5. `--out` is a directory (a `.json` name is refused) holding `train.jsonl`, `val.jsonl` (rows copied as they are, ids neither added nor changed; when the source is csv the cells stay text: `label` is `"1"`, not an integer, so the adapter writes `r["label"] == "1"` or `float(r["label"])`, never `== 1`, or every row gets labeled 0) and `manifest.json`. `data.train` points to `<out>/train.jsonl` and `data.eval.val.train_labels` to `<out>/val.jsonl`; the adapter reads both jsonl files with the same rules (as jsonl even when the source was csv). All of val counts as select (there is no report part); say so in the report.
+- **select-report**: each file is one eval set, named by its file stem or by `name=path`, and the names must match the keys of `data.eval`; the output goes into `data.split_file`. `--id <dotted field>` (default `id`) names the id column in the raw rows; make-split writes it as text, and the adapter must produce the same text as the row id; raw csv and chat jsonl can both be split directly, so don't convert them to OneJev rows first (that would bypass the adapter file, `adapter_args` and the adapter sha256 in the lock). When the raw data has no id column at all: don't split, all of it counts as select, and tell the user.
 
-## 填 exp.yaml
+## Filling in exp.yaml
 
-从 `examples/exp.template.yaml` 复制，按注释填：`name`、`data.adapter`（及需要的 `adapter_args`）、`data.train`、`data.eval.<集名>.train_labels`（可选 `reference`）、`data.split_file`、`fields.label: target.yes`、`fields.group`、`fields.consistency`、`fields.text: messages`。`base`、`gpus`、`recipe` 不填，由 `ojh run --base --gpus` 给。不认识的键 prepare 会报错。
+Copy it from `examples/exp.template.yaml` and fill it in by its comments: `name`, `data.adapter` (and any `adapter_args` needed), `data.train`, `data.eval.<set name>.train_labels` (optionally `reference`), `data.split_file`, `fields.label: target.yes`, `fields.group`, `fields.consistency`, `fields.text: messages`. Leave out `base`, `gpus` and `recipe`; `ojh run --base --gpus` supplies them. prepare rejects keys it doesn't know.
 
-## 自测
+## Self-test
 
-1. 小样本：每个源文件取前 200 行放到 `<工作区>/sample/`（csv 用 `head -n 201` 保留表头），复制一份 `exp.sample.yaml` 指向它们，`name` 加 `-sample`。运行 `ojh prepare <工作区>/exp.sample.yaml`。
-2. 按报错修适配器（会列前 20 条：schema、id 重复、target 不合法、train 与评测集 id 重叠）。看 counts（train / select / report）和 `prepared.json` 的 `dropped` 是否合理。
-3. 核对标签分布：`ojh inspect <out_root>/<实验名>-sample/prepared/train.jsonl` 看 `target.yes` 的取值计数，和 `ojh inspect` 原始文件时标签列的计数逐项对上（例如原始 `good` 120 行、`bad` 80 行，prepared 就该是 `1.0` 120、`0.0` 80）。全是 0 或全是 1 几乎一定是比较写错了（如把文本 `"1"` 和整数 `1` 比），先修适配器。
-4. 全量：`ojh prepare <工作区>/exp.yaml`。把打印的源文件 sha256 写进 `data.train_sha256`（完整值），并同样核对一次全量的标签分布。
-5. 回 `training-with-onejev` 第 3 步。
+1. Small sample: put the first 200 rows of each source file into `<workspace>/sample/` (for csv, `head -n 201` keeps the header), copy an `exp.sample.yaml` that points to them, with `-sample` added to `name`. Run `ojh prepare <workspace>/exp.sample.yaml`.
+2. Fix the adapter by the errors (the first 20 are listed: schema, duplicate ids, invalid target, ids overlapping between train and the eval sets). Check that the counts (train / select / report) and `dropped` in `prepared.json` are reasonable.
+3. Check the label distribution: `ojh inspect <out_root>/<experiment name>-sample/prepared/train.jsonl`, look at the value counts of `target.yes`, and match them item by item against the label column's counts from `ojh inspect` on the raw file (e.g. raw `good` 120 rows and `bad` 80 rows means prepared should have `1.0` 120 and `0.0` 80). A result of all 0 or all 1 almost always means the comparison is wrong (such as comparing the text `"1"` with the integer `1`); fix the adapter first.
+4. Full: `ojh prepare <workspace>/exp.yaml`. Write the printed source file sha256 into `data.train_sha256` (the full value), and check the label distribution of the full data once more the same way.
+5. Back to step 3 of `training-with-onejev`.
 
-## 常见错误
+## Common mistakes
 
-| 错误 | 正确做法 |
+| Mistake | Correct way |
 |---|---|
-| 看标签取值就自己定了哪个是正类 | 问用户；正类决定所有指标的方向 |
-| 自己编了判定问题直接用 | 用模板给用户看，确认后再写 |
-| 把高基数字段（id、prompt）当 `fields.group` | 用低基数的类别/来源字段 |
-| 有同源字段却按行随机切，同一题落在两边 | `--group` 用同源字段 |
-| 把 test 文件写进 `data.eval`，或用 `head`/`cat` 看 test 内容 | test 不进配置、不看 |
-| holdout 用默认 `--frac 0.5`，一半数据进了 val | 用问题 5 里用户确认的比例 |
-| select-report 的 `--id` 和适配器的 id 不是同一列，或适配器把 id 转成了数字 | `--id` 指适配器取 id 的那一列，适配器用 `str(...)` |
-| 用符号链接或文件名区分同一文件的 train/val | 用 `train_adapter_args` / `eval.<集名>.adapter_args` |
-| 缺标签的行填 0 或按多数类补 | 跳过并报条数 |
-| 适配器里 `random.shuffle` 或遍历 set | 保持源文件顺序 |
-| 把 `adapter.py`、`exp.yaml` 写进 repo 的 `adapters/` | 写在工作区 |
-| 软标签当硬标签（四舍五入） | 原样写成分布，除非用户要求硬标签 |
-| 跳过小样本自测直接全量 `ojh run` | 先 `ojh prepare` 小样本 |
-| `train_sha256` 不写 | 全量 prepare 后写完整值 |
+| Deciding the positive class yourself from the label values | Ask the user; the positive class sets the direction of every metric |
+| Making up the decision question and using it directly | Show it to the user with the template; write it after confirmation |
+| Using a high-cardinality field (id, prompt) as `fields.group` | Use a low-cardinality category/source field |
+| Splitting randomly by row although there is a same-origin field, so one question lands on both sides | Use the same-origin field for `--group` |
+| Putting the test file in `data.eval`, or looking at test contents with `head`/`cat` | test stays out of the config and unread |
+| holdout with the default `--frac 0.5`, putting half the data into val | Use the fraction the user confirmed in question 5 |
+| select-report's `--id` is not the column the adapter takes ids from, or the adapter turns ids into numbers | `--id` names the column the adapter takes the id from; the adapter uses `str(...)` |
+| Telling the train/val of one file apart by symlinks or file names | Use `train_adapter_args` / `eval.<set name>.adapter_args` |
+| Filling rows with a missing label with 0 or the majority class | Skip them and report the count |
+| `random.shuffle` or iterating a set in the adapter | Keep the source file's order |
+| Writing `adapter.py` or `exp.yaml` into the repo's `adapters/` | Write them in the workspace |
+| Treating soft labels as hard labels (rounding) | Write them as a distribution as they are, unless the user asks for hard labels |
+| Skipping the small-sample self-test and running a full `ojh run` | `ojh prepare` the small sample first |
+| Leaving out `train_sha256` | Write the full value after the full prepare |

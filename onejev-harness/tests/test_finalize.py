@@ -487,8 +487,8 @@ def test_finalize_records_dropped_ids(tmp_path):
     assert dropped["eval_parts"] == {"a": [], "unassigned": ["a1"], "b": ["b2"]}
     assert dropped["evaluate"] == {"42": {"b": ["b4"]}}  # b6 ({"no": 1.0}) is a negative, not unlabeled
     card = (run_dir / "RUN_CARD.md").read_text()
-    section = card.split("## 被去掉的 id", 1)[1].split("\n## ", 1)[0]
-    for s in ("unassigned：1", "a1", "b2", "b4", "dropped.json"):
+    section = card.split("## Dropped ids", 1)[1].split("\n## ", 1)[0]
+    for s in ("unassigned: 1", "a1", "b2", "b4", "dropped.json"):
         assert s in section, s
 
 
@@ -499,7 +499,7 @@ def test_allow_test_carried_through_finalize(tmp_path):
     assert out["status"] == "done", out["failures"]
     (rec,) = registry.read(registry_path(lock))
     assert rec["allow_test"] is True
-    assert "test 部分：已读" in (run_dir / "RUN_CARD.md").read_text()
+    assert "test part: read" in (run_dir / "RUN_CARD.md").read_text()
 
 
 def test_allow_test_off_recorded(tmp_path):
@@ -507,7 +507,7 @@ def test_allow_test_off_recorded(tmp_path):
     assert lock["allow_test"] is False
     finalize(run_dir, scorer=FakeScorer(), merger=no_merger)
     assert registry.read(registry_path(lock))[0]["allow_test"] is False
-    assert "test 部分：未读" in (run_dir / "RUN_CARD.md").read_text()
+    assert "test part: not read" in (run_dir / "RUN_CARD.md").read_text()
 
 
 def test_baselines_train_on_the_recipe_split_only(tmp_path):
@@ -541,8 +541,8 @@ def test_failed_run_offers_no_deletion_candidates(tmp_path):
     assert out["status"] == "failed"
     cands = json.loads((run_dir / "deletion_candidates.json").read_text())
     assert cands["candidates"] == [] and cands["total_bytes"] == 0 and "failed" in cands["note"]
-    section = (run_dir / "RUN_CARD.md").read_text().split("## 删除候选", 1)[1].split("\n## ", 1)[0]
-    assert "失败" in section and "ckpt-step4" not in section
+    section = (run_dir / "RUN_CARD.md").read_text().split("## Deletion candidates", 1)[1].split("\n## ", 1)[0]
+    assert "failed" in section and "ckpt-step4" not in section
 
 
 def test_partial_dirs_listed_as_deletion_candidates(tmp_path):
@@ -561,8 +561,8 @@ def test_partial_dirs_listed_as_deletion_candidates(tmp_path):
 def test_run_card_states_the_gate_rule(tmp_path):
     run_dir, lock = make_run(tmp_path)
     finalize(run_dir, scorer=FakeScorer(), merger=no_merger)
-    section = (run_dir / "RUN_CARD.md").read_text().split("## 门", 1)[1].split("\n## ", 1)[0]
-    assert "没有任何对照基线" in section and "全部被去掉" in section and "不通过" in section
+    section = (run_dir / "RUN_CARD.md").read_text().split("## Gate", 1)[1].split("\n## ", 1)[0]
+    assert "no baseline" in section and "all dropped" in section and "fails the gate" in section
 
 
 def test_runs_prepared_with_the_old_noul_criteria_still_finalize_and_report(tmp_path, monkeypatch):

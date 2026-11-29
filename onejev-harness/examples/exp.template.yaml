@@ -1,47 +1,47 @@
-# 实验配置模板：复制到 repo 之外的工作区（例如 <WORK>/exp.yaml）后按数据填写。
-# 用法：ojh inspect <数据> 看清格式和字段 → 需要时写适配器 → 填本文件 → ojh run exp.yaml --base <基座> --gpus <i,j>
-# 路径可以用 ~ 和 $VAR；相对路径相对本文件所在的目录。注释掉的键是可选的。
+# Experiment config template: copy it to a workspace outside the repo (e.g. <WORK>/exp.yaml), then fill it in for the data.
+# Usage: ojh inspect <data> to see the format and fields → write an adapter when needed → fill in this file → ojh run exp.yaml --base <base> --gpus <i,j>
+# Paths may use ~ and $VAR; relative paths are relative to this file's directory. Commented-out keys are optional.
 
-name: my_experiment                       # 实验名：输出在 <out_root>/<name>/ 下（prepared/ 和每个 run 的目录）
+name: my_experiment                       # experiment name: outputs go under <out_root>/<name>/ (prepared/ and each run's directory)
 
-# ---- 由 ojh run 提供，可以不写 ----
-# base: joey-1                            # 基座（catalog/bases/ 里的名字）；ojh run --base 覆盖它。不会自动选
-# gpus: [0]                               # 用哪几张卡（nvidia-smi 编号）；ojh run --gpus 0,1 覆盖它。也可以写卡数（scan 机器）
-# recipe: examples/recipes/joey_full_1gpu.yaml   # 配方；不写时 ojh run 用 --recipe，再不然用基座的 default_recipes
+# ---- supplied by ojh run, may be left out ----
+# base: joey-1                            # base model (a name in catalog/bases/); ojh run --base overrides it. Never picked automatically
+# gpus: [0]                               # which GPUs (nvidia-smi ids); ojh run --gpus 0,1 overrides it. May also be a GPU count (scan machines)
+# recipe: examples/recipes/joey_full_1gpu.yaml   # recipe; when not set, ojh run uses --recipe, else the base model's default_recipes
 
-data:                                     # 数据：只读这里列出的文件
-  adapter: onejev_rows                    # 适配器：adapters/ 里的模块名，或一个 .py 文件路径（相对本文件），见 adapters/template.py
-  # adapter_args: {}                      # 传给 adapt(path, **args) 的参数，所有文件都用
-  # train_adapter_args: {split: train}    # 只给训练文件的参数（合并在 adapter_args 之上），例如单文件按 split 列过滤
-  train: <DATA>/train.jsonl               # 训练文件
-  # train_sha256: <64 位十六进制>          # 训练文件的 sha256；写了就核对，不一致 prepare 停下；不写只记录
-  eval:                                   # 评测集：名字 → 文件；select 部分用于选 checkpoint 和定阈值
-    val:                                  # 评测集名（随意取，会出现在报告里）
-      train_labels: <DATA>/val.jsonl      # 和训练同一版本的标签：选模时算 NLL
-      # reference: <DATA>/val_ref.jsonl   # 参照标签：定阈值、AUC、门和一致比例用；不写就等于 train_labels
-      # adapter_args: {split: val}        # 只给这个评测集的参数（合并在 adapter_args 之上）
-  # split_file: <WORK>/splits.json        # 可选：{评测集: {"assignment": {id: "select"|"report"}}}，可用 ojh make-split 生成
-                                          # 不写：评测集全部算 select；写了：每个评测集都要在里面，未分配的 id 被丢弃
+data:                                     # data: only the files listed here are read
+  adapter: onejev_rows                    # adapter: a module name in adapters/ or the path of a .py file (relative to this file), see adapters/template.py
+  # adapter_args: {}                      # args passed to adapt(path, **args), for every file
+  # train_adapter_args: {split: train}    # args for the training file only (merged on top of adapter_args), e.g. to filter a single file by its split column
+  train: <DATA>/train.jsonl               # training file
+  # train_sha256: <64 hex digits>         # sha256 of the training file; when set it is checked and prepare stops on a mismatch; when not set it is only recorded
+  eval:                                   # eval sets: name → file; their select part is used to select the checkpoint and set thresholds
+    val:                                  # eval set name (any name; it appears in the report)
+      train_labels: <DATA>/val.jsonl      # labels of the same version as training: NLL for checkpoint selection
+      # reference: <DATA>/val_ref.jsonl   # reference labels: for thresholds, AUC, gate and consistency; when not set, the same as train_labels
+      # adapter_args: {split: val}        # args for this eval set only (merged on top of adapter_args)
+  # split_file: <WORK>/splits.json        # optional: {eval set: {"assignment": {id: "select"|"report"}}}, can be made with ojh make-split
+                                          # Not set: every eval set counts entirely as select; set: every eval set must be in it, unassigned ids are dropped
 
-fields:                                   # 字段：都是点分路径，在适配器产出的 OneJev 行上取
-  label: target.yes                       # 正类在 target 里的键（必填）
-  # group: meta.category                  # 分组：组内 AUC、分组先验基线、按组 bootstrap
-  # consistency: meta.f                   # 逐题一致比例（[0,1]）：预算下的承接率、预算阈值、oracle
-  # text: messages                        # 基线文本：messages（state.messages 拼成 "role: content"）或 state_json
+fields:                                   # fields: all dotted paths, taken on the OneJev rows the adapter produces
+  label: target.yes                       # the key of the positive class in target (required)
+  # group: meta.category                  # group: within-group AUC, group prior baseline, bootstrap by group
+  # consistency: meta.f                   # per-question consistency ([0,1]): share at budget, budget thresholds, oracle
+  # text: messages                        # baseline text: messages (state.messages joined as "role: content") or state_json
 
-# subset:                                 # 可选：从训练文件派生子集（消融、规模对比）
-#   where: {meta.pair_design: full}       # 按字段取值过滤
-#   n: 1000                               # 抽样条数
-#   seed: 7                               # 抽样种子
+# subset:                                 # optional: derive a subset from the training file (ablations, scale comparisons)
+#   where: {meta.pair_design: full}       # filter by field values
+#   n: 1000                               # number of rows to sample
+#   seed: 7                               # sampling seed
 
-evaluator:                                # 评测器
-  type: binary_decision                   # binary_decision（内置）或 plugin（配 path）
-  # path: <WORK>/my_plugin.py             # type: plugin 时的插件文件，接口见 plugins/README.md
-  budgets: [0.10, 0.15]                   # 不一致率预算（需要 fields.consistency）
-  gate: true                              # 门：每个评测集上 AUC（和组内 AUC）都要高于最好的基线；false 只报告
-  # bootstrap_reps: 1000                  # 95% 置信区间的 bootstrap 次数（先抽组、再在组内抽题；没有分组字段时按题抽）；0 关闭
-  # bootstrap_seed: 20261115              # bootstrap 种子（固定，结果可复现）
+evaluator:                                # evaluator
+  type: binary_decision                   # binary_decision (built in) or plugin (with path)
+  # path: <WORK>/my_plugin.py             # the plugin file when type: plugin; interface in plugins/README.md
+  budgets: [0.10, 0.15]                   # inconsistency-rate budgets (need fields.consistency)
+  gate: true                              # gate: on every eval set the AUC (and within-group AUC) must beat the best baseline; false only reports
+  # bootstrap_reps: 1000                  # bootstrap replicates for the 95% confidence intervals (groups first, then questions within groups; by question without a group field); 0 turns it off
+  # bootstrap_seed: 20261115              # bootstrap seed (fixed, so the results are reproducible)
 
-seeds: [42]                               # 训练种子；多个就依次各训一次
-# merge: false                            # LoRA 配方：finalize 时把选中的 adapter 合并进基座另存一份
-overrides: {}                             # 偏离配方：{键: {value: ..., reason: ...}}，每项必须写原因，要先问用户
+seeds: [42]                               # training seeds; with several, one training run for each, in turn
+# merge: false                            # LoRA recipes: at finalize, merge the selected adapter into the base model and save a separate copy
+overrides: {}                             # departures from the recipe: {key: {value: ..., reason: ...}}, each entry needs a reason; ask the user first

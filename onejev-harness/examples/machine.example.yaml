@@ -1,34 +1,34 @@
-# 机器配置模板：每人每台机器一份。把 <...> 换成本机的真实路径后，用 --machine <本文件> 传给 ojh。
-# 代码里不写任何机器取值，所有机器相关的内容都在这里。
-# 路径可以用 ~ 和 $VAR；相对路径相对本文件所在的目录。
+# Machine config template: one per person per machine. Replace each <...> with this machine's real path, then pass the file to ojh with --machine <this file>.
+# The code holds no machine values; everything machine-specific is here.
+# Paths may use ~ and $VAR; relative paths are relative to this file's directory.
 
-# ---- 必填 ----
-python: <PYTHON>          # 训练用的 python：写 <repo>/.venv/bin/python（setup.sh 用 uv 建好的环境，见 README 环境配置）
-model_dir: <MODEL_DIR>    # 基座权重目录；基座放在 <model_dir>/<基座名>（ojh fetch-base 会下载到这里）
-out_root: <OUT_ROOT>      # 输出根目录：<out_root>/<实验名>/prepared 和每个 run 的目录都在这下面
+# ---- required ----
+python: <PYTHON>          # python for training: <repo>/.venv/bin/python (the environment setup.sh builds with uv, see README "Environment setup")
+model_dir: <MODEL_DIR>    # base weights directory; a base model lives in <model_dir>/<base name> (ojh fetch-base downloads it there)
+out_root: <OUT_ROOT>      # output root: <out_root>/<experiment name>/prepared and each run's directory are below it
 
-# ---- 登记表 ----
-# 默认是 <out_root>/registry.jsonl。多人共用一份时，指到大家都能写的目录。
+# ---- registry ----
+# Default: <out_root>/registry.jsonl. When several people share one, point it at a directory everyone can write.
 # registry: <SHARED_DIR>/registry.jsonl
 
-# ---- GPU 规则 ----
-# gpu_source: scan 表示扫描 nvidia-smi 后按下面的规则筛卡、加锁：等到有足够的卡空闲显存 ≥ min_free_mib 且
-#             卡上没有别人的计算进程（ojh run --allow-shared 才允许共用），最长等 wait_timeout_s；
-#             preassigned 表示启动前已设好 CUDA_VISIBLE_DEVICES（例如调度系统分配的卡），
-#             直接用这些卡，跳过扫描和加锁；
-#             explicit 表示用 ojh run --gpus i,j 指定的卡：逐张检查存在、空闲显存够（取 resolve 的每卡估算和
-#             min_free_mib 中较大的）、列出卡上的其他进程；配了 lock_dir 时同样加锁。没有机器配置时默认就是 explicit。
-#             --gpus 给了卡号时，无论这里写什么都按 explicit 处理。
+# ---- GPU rules ----
+# gpu_source: scan means scan nvidia-smi, then pick and lock GPUs by the rules below: wait until enough GPUs have free memory ≥ min_free_mib
+#             and no one else's compute processes on them (sharing only with ojh run --allow-shared), for at most wait_timeout_s;
+#             preassigned means CUDA_VISIBLE_DEVICES was set before launch (e.g. GPUs assigned by a scheduler):
+#             use those GPUs directly, skipping the scan and the locks;
+#             explicit means the GPUs named by ojh run --gpus i,j: check one by one that each exists and has enough free memory (the larger of
+#             resolve's per-GPU estimate and min_free_mib), and list the other processes on it; with lock_dir set they are locked too. Without a machine config, explicit is the default.
+#             When --gpus gives GPU ids, explicit applies whatever is written here.
 gpu_source: scan
-# gpu_include: [0, 1, 2, 3]   # 只允许使用这些卡；不写表示所有卡
-gpu_exclude: []               # 不允许使用的卡
-min_free_mib: 0               # 一张卡至少要有多少空闲显存（MiB）才算可用；共享机器上请设成放得下模型的值
-# lock_dir: <LOCK_DIR>        # 锁目录；不配就不加锁。多人共用一台机器时必须是所有人都能写的共享路径
-order: free_desc              # 取卡顺序：free_desc（空闲显存从多到少）
-wait_timeout_s: 3600          # 等不到足够的卡时最多等多久（秒），超时报 GpuWaitTimeout
+# gpu_include: [0, 1, 2, 3]   # only these GPUs may be used; not set means all GPUs
+gpu_exclude: []               # GPUs that must not be used
+min_free_mib: 0               # the minimum free memory (MiB) for a GPU to count as usable; on a shared machine set a value the model fits in
+# lock_dir: <LOCK_DIR>        # lock directory; no locks when not set. When several people share a machine it must be a shared path everyone can write
+order: free_desc              # GPU order: free_desc (most free memory first)
+wait_timeout_s: 3600          # the longest wait (seconds) when not enough GPUs are free; a timeout raises GpuWaitTimeout
 
-# ---- 安全与环境 ----
-forbidden_write_roots: []     # 禁止写入的目录：prepare、resolve、fetch-base 和取卡加锁前检查，要写的路径在其下就报错
-# 训练进程的环境变量
+# ---- safety and environment ----
+forbidden_write_roots: []     # directories that must not be written: checked before prepare, resolve, fetch-base and GPU locking; a path to be written below one is an error
+# Environment variables of the training process
 env:
   HF_HUB_OFFLINE: "1"

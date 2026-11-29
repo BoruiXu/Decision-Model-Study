@@ -1,191 +1,191 @@
-# OneJev 训练 Harness 设计
+# OneJev Training Harness Design
 
-> - 版本：v1 设计（2026-11-17）；第 15 节一次性流程（2026-11-18）。
-> - 本文件描述 harness 的设计；实现见 `harness/`，验收结果见 `docs/acceptance.md`。
+> - Version: v1 design (2026-11-17); section 15, the one-shot flow (2026-11-18).
+> - This file describes the design of the harness; the implementation is in `harness/`, the acceptance results in `docs/acceptance.md`.
 
-## 1. 为什么做
+## 1. Why
 
-决策模型的训练目前由 OneJev 完成。外面的流程是：每做一个实验，agent 就现写一套 shell 脚本。v1 一共写了 `command_*.sh` 4 份、`score_select*.sh` 4 份，再加上 `gate.py`、`make_splits.py`。这些脚本的路径都写死在个人账号下，于是：
+Decision models are currently trained with OneJev. The flow around it: for every experiment, the agent writes a new set of shell scripts on the spot. v1 had 4 `command_*.sh` and 4 `score_select*.sh`, plus `gate.py` and `make_splits.py`. These scripts hard-coded paths under one personal account, so:
 
-- 每次实验的做法都可能不一样；
-- 只有一个账号能跑；
-- 实验记录要靠人或 agent 记得去写；
-- 只跑过一个 seed，GPU 时间没有记录。
+- each experiment may have been done differently;
+- only one account can run them;
+- experiment records depend on a person or an agent remembering to write them;
+- only one seed was ever run, and GPU time was not recorded.
 
-训练是决策模型闭环里最固定的一段，适合做成通用组件：任何人用自己的 agent（Claude Code 或 Codex）打开这个 repo，给它一份数据，就能得到可复现的训练结果和完整记录。以后其他决策模型（Agent Safety、金融、Kernel 等）也用这个 repo 训练。
+Training is the most fixed part of the decision-model loop and suits a general component: anyone can open this repo with their own agent (Claude Code or Codex), give it a dataset, and get reproducible training results and a complete record. Other decision models (Agent Safety, finance, Kernel and so on) will later train with this repo too.
 
-## 2. 目标、非目标、反目标
+## 2. Goals, non-goals, anti-goals
 
-**目标**
-1. 一个独立的通用 repo，由三部分组成：OneJev（固定版本）、agent skill，以及一层兼容代码。agent 只用这个 repo，就能把一份数据训练成：
-   - 选好的 checkpoint；
-   - 逐题预测；
-   - 阈值；
-   - 和基线的对比结果；
-   - 一条完整的记录。
-2. 兼容以下几方面的差异：
-   - 数据：格式和字段不同；
-   - GPU：卡型、卡数、显存不同，是否与他人共享；
-   - 基座：joey-1、elephant-1、mammoth-1，以及 OneJev 自带的 Qwen3.5 系列；
-   - 训练方式：全参或 LoRA；
-   - 人：每人有自己的路径和环境。
-3. 同一份锁定配置重跑，得到同样的设置和可比的结果。每个 run 自动生成一条完整的登记记录。
-4. 在训练侧完成选模、定阈值、和基线对比并判门，不依赖其他工具。
-5. 复现 v1 elephant 的结果（第 13 节 A1），证明和旧流程等价。
+**Goals**
+1. A standalone, general repo made of three parts: OneJev (pinned), agent skills, and a thin compatibility layer. With only this repo, an agent can train a dataset into:
+   - a selected checkpoint;
+   - per-question predictions;
+   - thresholds;
+   - a comparison with baselines;
+   - a complete record.
+2. Handle differences in:
+   - data: formats and fields;
+   - GPUs: card type, count and memory, and whether they are shared with others;
+   - base models: joey-1, elephant-1, mammoth-1, and OneJev's own Qwen3.5 series;
+   - training mode: full fine-tuning or LoRA;
+   - people: everyone has their own paths and environment.
+3. Rerunning the same locked config gives the same settings and comparable results. Every run produces a complete registry record automatically.
+4. Checkpoint selection, threshold calibration, the baseline comparison and the gate all happen on the training side, without other tools.
+5. Reproduce the v1 elephant results (section 13, A1), showing equivalence with the old flow.
 
-**非目标（v1 不做）**
-- 多机训练；Modal 等云平台；对接 Slurm、K8s 等调度系统；
-- 数据生成、打标签、重新切分评测集（只读已有的数据版本，可以按配置派生训练子集）；
-- 超参搜索；只支持“一份实验配置展开成多个 seed”；
-- 修改 OneJev 本身；推理服务。
+**Non-goals (not in v1)**
+- Multi-node training; cloud platforms such as Modal; integration with schedulers such as Slurm or K8s;
+- data generation, labeling, re-splitting eval sets (only existing data versions are read; training subsets can be derived by config);
+- hyperparameter search; only "one experiment config expanded into several seeds" is supported;
+- changes to OneJev itself; inference serving.
 
-**反目标（即使能跑也算失败）**
-- agent 在 lock 之外改了参数，而记录里看不出来；
-- 默认会读 test 或 report 部分；
-- 自动删除 checkpoint；
-- 放不下全参时自动改成 LoRA，或者反过来；训练方式只能由配方或带原因的 override 决定；
-- 代码里写死某个人的路径、某台机器的规则或某个项目的取值；
-- 阻塞等训练结束，让 agent 守着白耗 token。
+**Anti-goals (failures even if it runs)**
+- The agent changed a parameter outside the lock, and the record doesn't show it;
+- reading the test or report part by default;
+- deleting checkpoints automatically;
+- changing full fine-tuning to LoRA automatically when it doesn't fit, or the reverse; the training mode can only be set by the recipe or by an override with a reason;
+- hard-coding someone's paths, a machine's rules or a project's values in the code;
+- blocking until training ends, leaving the agent waiting and wasting tokens.
 
-## 3. 约束
+## 3. Constraints
 
-- **OneJev 版本**：`github.com/OmniJev/OneJev@81ce62f1597c91e46767d4d02d6ac2e18534fe94`，再打上 baselabs 发布的 `serve.patch`（第 5 节）。
-- **环境**：Python 3.11、torch 2.8.0+cu128、transformers 5.19.0、peft 0.21.2、flash-linear-attention 0.5.2。来源是现有的 `training/{setup.sh,constraints.txt,recorded_environment.json}`。`setup.sh` 用 uv 安装（不依赖系统 Python、conda 或 root），所有位置可以用环境变量放到一块盘上，`ojh doctor` 核对（README“环境配置”）。
-- **机器规则一律可配置，repo 里不写具体取值**。可配置的项目包括：
-  - 可用 GPU 列表或排除列表；
-  - 最小空闲显存；
-  - 锁目录（可选）；
-  - 取卡顺序和等卡超时；
-  - 输出根目录；
-  - 禁止写入的目录；
-  - Python 环境和模型目录。
+- **OneJev version**: `github.com/OmniJev/OneJev@81ce62f1597c91e46767d4d02d6ac2e18534fe94`, with the `serve.patch` published by baselabs applied on top (section 5).
+- **Environment**: Python 3.11, torch 2.8.0+cu128, transformers 5.19.0, peft 0.21.2, flash-linear-attention 0.5.2. Taken from the existing `training/{setup.sh,constraints.txt,recorded_environment.json}`. `setup.sh` installs with uv (no dependence on the system Python, conda or root), every location can be put on one disk with environment variables, and `ojh doctor` checks it (README "Environment setup").
+- **All machine rules are configurable, and the repo holds no concrete values**. The configurable items include:
+  - the list of usable GPUs, or an exclude list;
+  - the minimum free memory;
+  - the lock directory (optional);
+  - the GPU order and the GPU wait timeout;
+  - the output root;
+  - directories that must not be written;
+  - the Python environment and the model directory.
 
-  以 DynamicServe 的共享 A100 为例，取值是：锁 `<lock_dir>/<UUID>.lock`，排除 GPU 3，空闲显存 ≥ 48 GB，输出写共享存储，禁止写 home 目录。这份配置由使用方自己保存，调用时传入。
-- **任何机器上都不变的规则**（写进代码）：
-  - 只用自己拿到锁或分配到的卡；
-  - 不碰其他用户的进程。
-- **代码位置**：只在新 repo 里写代码，不改动现有项目的任何文件。
+  For DynamicServe's shared A100, for example, the values are: locks `<lock_dir>/<UUID>.lock`, GPU 3 excluded, free memory ≥ 48 GB, outputs written to shared storage, the home directory never written. The user keeps this config and passes it in at call time.
+- **Rules that hold on every machine** (written into the code):
+  - use only GPUs you hold a lock on or were assigned;
+  - never touch other users' processes.
+- **Code location**: code is written only in the new repo; no file of an existing project is changed.
 
-## 4. 实现方式
+## 4. Approach
 
-| | 做法 | 取舍 |
+| | How | Trade-off |
 |---|---|---|
-| A. 脚本包办 | 一个 driver 从头跑到尾，skill 只做导航 | 复现性最强；但碰到新卡型、新数据就要改 driver 代码，agent 无法适配；前期代码最多 |
-| B. skill 为主 | skill 写决策过程，脚本只提供原子工具，由 agent 组合 | 最灵活、最快能做出来；但每次运行的做法可能不同，难以复现和审计 |
-| **C. 先解析再执行（已选）** | 脚本把数据、机器、基座、配方确定性地解析成 `run.lock.yaml`；agent 只能在固定的几处介入（见下）；执行时只读 lock | 兼顾复现和适配：lock 既是复现记录，也是 agent 唯一能改参数的地方；代价是要先写好画像表 |
+| A. The script does everything | One driver runs from start to finish; the skill only navigates | Strongest reproducibility; but every new card type or dataset means changing the driver's code, and the agent can't adapt; the most code up front |
+| B. Skill first | The skill describes the decision process, and scripts only provide atomic tools for the agent to combine | Most flexible and fastest to build; but each run may be done differently, which is hard to reproduce and audit |
+| **C. Resolve first, then execute (chosen)** | Scripts deterministically resolve the data, machine, base model and recipe into `run.lock.yaml`; the agent can intervene only at a few fixed points (below); execution reads only the lock | Balances reproducibility and adaptability: the lock is both the reproduction record and the only place where the agent can change parameters; the cost is writing the profile tables first |
 
-C 中 agent 可以介入的三处：
-- 改 lock 里的 `overrides`，并写明原因；
-- 为新数据格式写适配器；
-- 按故障表处理报错。
+The three points in C where the agent can intervene:
+- edit the `overrides` in the lock, stating a reason;
+- write an adapter for a new data format;
+- handle errors by the troubleshooting table.
 
-## 5. OneJev 版本
+## 5. OneJev version
 
-**补丁做了什么**：`serve.patch` 改了 6 个文件，新增 486 行、删除 47 行，加了三样东西：
-- `--attention noncausal`：在全注意力层里，前缀块内部、问题块内部各自双向注意。前缀块看不到问题块，所以前缀仍然可以共享缓存。GatedDeltaNet 层保持因果。
-- `--readout head`：可选的 slot + pointer 读出头。
-- 读出和注意力设置随权重一起保存（`readout.json`，以及 `config.json` 里的 `modeling_overrides`），推理时按同样的设置运行。
+**What the patch does**: `serve.patch` changes 6 files, adding 486 lines and deleting 47, and adds three things:
+- `--attention noncausal`: in the full-attention layers, the prefix block and the question block each attend bidirectionally within themselves. The prefix block can't see the question block, so the prefix can still share a cache. The GatedDeltaNet layers stay causal.
+- `--readout head`: an optional slot + pointer readout head.
+- The readout and attention settings are saved with the weights (`readout.json`, and `modeling_overrides` in `config.json`), and inference runs with the same settings.
 
-不加这两个参数时（默认 `causal` + `slot_lm`），行为和原版一样。
+Without these two flags (default `causal` + `slot_lm`), the behavior is the same as upstream.
 
-**为什么必须用这个版本**：
-- joey-1、elephant-1、mammoth-1 的模型卡都写明用了块内双向的注意力掩码；`readout.json` 都是 `slot_lm`，都没用读出头。
-- 三个模型 repo 里的 `setup.sh` 都固定了 “OneJev @81ce62f + serve.patch”，原注释是 "pinned as in our runs"。公开页面都没有写训练用的代码版本，这是能拿到的、和这几个模型一致的版本。
-- 上游 main 截至 2026-11-16（`874a8a5`）仍然没有这些功能。
+**Why this version is required**:
+- The model cards of joey-1, elephant-1 and mammoth-1 all state that they used a within-block bidirectional attention mask; their `readout.json` files are all `slot_lm`, and none uses the readout head.
+- The `setup.sh` in each of the three model repos pins "OneJev @81ce62f + serve.patch", with the original comment "pinned as in our runs". No public page states the version of the training code; this is the version available that matches these models.
+- Upstream main still lacks these features as of 2026-11-16 (`874a8a5`).
 
-**做法**：
-- repo 里只放一个 `onejev.lock`，写明 OneJev 的 repo 和 revision、补丁来源（HF `baselabs/joey-1` 的固定 revision 和 `serve.patch` 的 sha256），以及打完补丁后各文件的 sha256。
-- `ojh setup` 负责 clone、checkout、打补丁、逐项校验，做法沿用现有的 `training/fetch.py`。
-- OneJev 代码不提交进 repo，也不跟随上游更新。
+**How**:
+- The repo holds only an `onejev.lock` that states OneJev's repo and revision, the patch source (a pinned revision of HF `baselabs/joey-1` and the sha256 of `serve.patch`), and the sha256 of each file after patching.
+- `ojh setup` clones, checks out, patches and verifies item by item, the same way as the existing `training/fetch.py`.
+- OneJev's code is not committed to the repo and doesn't follow upstream updates.
 
-**实现时要核实**：elephant-1 和 mammoth-1 仓库里的 `serve.patch` 是否与 joey-1 的完全相同（文件大小相同，内容还没比对）。如果不同，以所训基座对应的那份为准，并记进 lock。
+**To verify during implementation**: whether the `serve.patch` in the elephant-1 and mammoth-1 repos is identical to joey-1's (the file sizes are the same; the contents have not been compared yet). If they differ, the one for the base model being trained wins, and it is recorded in the lock.
 
-## 6. repo 结构
+## 6. Repo layout
 
-repo 是一个独立的 git 仓库，不依赖 DynamicServe 的代码。
+The repo is a standalone git repository and doesn't depend on DynamicServe's code.
 
 ```
 onejev-harness/
-  README.md  AGENTS.md  CLAUDE.md        # 后两个指向 skills/，Codex 和 Claude Code 都能找到
+  README.md  AGENTS.md  CLAUDE.md        # the last two point to skills/, so both Codex and Claude Code find them
   skills/
-    training-with-onejev/SKILL.md        # 主 skill：流程、判断点、故障表、审批规则
-    adapting-data-for-onejev/SKILL.md    # 新数据格式怎么写适配器
-  .claude/skills/ -> ../skills/*         # 符号链接
-  onejev.lock                            # 第 5 节
-  setup.sh  constraints.txt              # setup.sh 用 uv 建环境（README“环境配置”）
-  catalog/bases/                         # 公开模型的事实信息：repo、revision、sha256、尺寸、注意力和读出设置
+    training-with-onejev/SKILL.md        # main skill: flow, decision points, troubleshooting table, approval rules
+    adapting-data-for-onejev/SKILL.md    # how to write an adapter for a new data format
+  .claude/skills/ -> ../skills/*         # symlinks
+  onejev.lock                            # section 5
+  setup.sh  constraints.txt              # setup.sh builds the environment with uv (README "Environment setup")
+  catalog/bases/                         # facts about the public models: repo, revision, sha256, size, attention and readout settings
     joey-1.yaml  elephant-1.yaml  mammoth-1.yaml  onejev-qwen3.5-{0.8b,4b,9b,27b}.yaml
   examples/
-    machine.example.yaml                 # 机器配置模板，每个键都有注释（可选）
-    env.example.sh                       # 环境变量：把 uv、Python、venv、缓存、输出和权重都放到一个 OJH_HOME 下
-    exp.template.yaml                    # 实验配置模板，每个键都有注释（第 15 节）
-    recipes/elephant_full_fsdp.yaml      # 示例配方，不是默认值
+    machine.example.yaml                 # machine config template, every key commented (optional)
+    env.example.sh                       # environment variables: put uv, Python, the venv, caches, outputs and weights under one OJH_HOME
+    exp.template.yaml                    # experiment config template, every key commented (section 15)
+    recipes/elephant_full_fsdp.yaml      # example recipes, not defaults
     recipes/joey_full_1gpu.yaml
     recipes/joey_lora_1gpu.yaml
     recipes/mammoth_lora_ddp.yaml
-    dynamicserve_v1_repro.yaml           # 复现 v1 的实验配置，路径用占位符
-  harness/                               # Python 包，命令行入口 ojh
+    dynamicserve_v1_repro.yaml           # experiment config reproducing v1, placeholder paths
+  harness/                               # Python package, command-line entry point ojh
     cli  prepare  resolve  gpu  launch  train_entry  status  finalize  score  result
     inspect_data  make_split  heldout  oneshot  doctor
     evaluator/{binary_decision,bootstrap}  baselines/{tfidf,length}  registry  cleanup
-  adapters/  onejev_rows.py（直通加校验）  template.py
-  plugins/README.md                      # 其他任务的插件接口
+  adapters/  onejev_rows.py (pass-through plus validation)  template.py
+  plugins/README.md                      # plugin interface for other tasks
   tests/
   docs/design.md
 ```
 
-repo 里不放任何项目的机器配置、数据路径或任务规则，这些都由使用方提供。
+The repo holds no project's machine config, data paths or task rules; users provide all of these.
 
-## 7. 运行位置、命令和实验配置
+## 7. Where it runs, commands and experiment config
 
-**在哪里运行**：
-- `ojh` 装在有 GPU 的机器上，在那里运行。
-- agent 不在 GPU 机器上时，用 `ssh <主机> 'source <环境变量文件> && <repo>/.venv/bin/ojh …'` 调用（非交互的 ssh 不读 shell 配置，所以在同一条命令里 source；连接用 ControlMaster 复用），skill 和 README 里写明这种用法。v1 不做远程模式。
-- `status` 的输出很短，通过 ssh 查看的成本很低。
-- 记录和登记表都留在 GPU 机器的 `out_root` 下。登记表路径可以配置，默认是 `<out_root>/registry.jsonl`；多人共用一份时，把它指到大家都能写的目录。
+**Where it runs**:
+- `ojh` is installed on the machine with the GPUs and runs there.
+- When the agent is not on the GPU machine, it calls `ssh <host> 'source <env file> && <repo>/.venv/bin/ojh …'` (a non-interactive ssh doesn't read the shell profile, so the source is in the same command; the connection is reused with ControlMaster); the skill and the README document this usage. v1 has no remote mode.
+- The output of `status` is short, so checking it over ssh is cheap.
+- Records and the registry stay under `out_root` on the GPU machine. The registry path is configurable, by default `<out_root>/registry.jsonl`; when several people share one, point it at a directory everyone can write.
 
-**命令**
+**Commands**
 
-| 命令 | 做什么 | 由谁决定 |
+| Command | What it does | Who decides |
 |---|---|---|
-| `ojh inspect PATH` | 只读：列出数据文件的事实（第 15 节） | 确定性，不做决定 |
-| `ojh make-split …` | 按组确定性地切 select/report，或从 train 切出 val（第 15 节） | 确定性 |
-| `ojh run EXP --base B --gpus i,j` | prepare → resolve → launch 一次完成，立即返回（第 15 节） | 确定性；基座和卡由用户给 |
-| `ojh check EXP …` | 同 `ojh run` 的检查，但不看卡、不写 lock、不启动（第 15 节） | 确定性 |
-| `bash setup.sh` | 用 uv 装 Python 3.11、建 `.venv`、装固定版本的依赖，再执行 `ojh setup`；`--dry-run` 只打印计划 | 确定性 |
-| `ojh setup [--machine M]` | 拉 OneJev 并打补丁，逐项校验 sha256 | 确定性 |
-| `ojh doctor` | 只读检查环境：Python、torch/CUDA、GPU、依赖版本、OneJev、tmux、各目录的可写性和剩余空间、HF hub；有阻塞问题时退出码 1 并给出提示 | 确定性 |
-| `ojh fetch-base NAME --machine M` | 按 catalog 下载固定 revision 的基座权重，并校验 sha256 | 确定性 |
-| `ojh prepare EXP` | 用适配器把数据转成 OneJev 行；校验 schema、id 唯一、target 分布、split 字段；按配置派生训练子集；计算 sha256，和 EXP 里写的值比对，不一致就停 | 确定性；新格式由 agent 写适配器 |
-| `ojh resolve EXP --machine M` | 检测 GPU；结合数据、机器、基座、配方解析出 `run.lock.yaml`（第 8 节）；在目标机器上跑 plan-only 得到每 epoch 步数，按 1/8 epoch 设评测和保存间隔；不可行就报错并给出建议 | 确定性 |
-| （agent） | 需要时改 lock 里的 `overrides`，每项都写明原因 | **agent 判断点**，会被记录 |
-| `ojh launch LOCK` | 在 tmux 里依次执行：取卡加锁 → 按 seed 依次训练 → 自动接着 finalize → 写完成标记（含退出码）。**启动后立即返回**会话名、日志路径和完成标记 | 确定性 |
-| `ojh status RUN` | 读日志，报告当前 step / 总 step、最近一次评测、预计剩余时间和占用的卡，输出要短 | 确定性 |
-| `ojh finalize RUN` | 选 checkpoint → 重载后逐题打分 → 训练基线 → 定阈值 → 出对比表并判门 → 写记录卡并登记（第 9–11 节）。launch 结束时自动调用，也可以单独重跑 | 确定性 |
-| `ojh eval-report RUN --allow-report` | 用锁定的 checkpoint 和阈值在 report 部分评测，**必须显式加参数** | 确定性 |
-| `ojh table` | 把登记表渲染成实验对比表 | 确定性 |
-| `ojh cleanup RUN` | 列出未选中的 checkpoint 及大小；只有加 `--confirm` 才删，skill 要求 agent 先问用户 | 用户批准 |
+| `ojh inspect PATH` | Read-only: lists the facts of the data files (section 15) | Deterministic, decides nothing |
+| `ojh make-split …` | Deterministically splits select/report by group, or cuts val out of train (section 15) | Deterministic |
+| `ojh run EXP --base B --gpus i,j` | prepare → resolve → launch in one go, returns at once (section 15) | Deterministic; the base model and GPUs come from the user |
+| `ojh check EXP …` | The same checks as `ojh run`, but without looking at the GPUs, writing a lock or launching (section 15) | Deterministic |
+| `bash setup.sh` | Installs Python 3.11 with uv, creates `.venv`, installs the pinned dependencies, then runs `ojh setup`; `--dry-run` only prints the plan | Deterministic |
+| `ojh setup [--machine M]` | Fetches OneJev and applies the patch, verifying each sha256 | Deterministic |
+| `ojh doctor` | Read-only environment checks: Python, torch/CUDA, GPUs, dependency versions, OneJev, tmux, the writability and free space of each directory, HF hub; exits with code 1 and gives hints when something blocks | Deterministic |
+| `ojh fetch-base NAME --machine M` | Downloads the base weights at the pinned revision from the catalog and verifies their sha256 | Deterministic |
+| `ojh prepare EXP` | Converts the data into OneJev rows with the adapter; validates the schema, id uniqueness, target distribution and split field; derives training subsets by config; computes the sha256 and compares it with the value written in EXP, stopping on a mismatch | Deterministic; for a new format the agent writes the adapter |
+| `ojh resolve EXP --machine M` | Detects the GPUs; resolves the data, machine, base model and recipe into `run.lock.yaml` (section 8); runs plan-only on the target machine to get the steps per epoch, and sets the eval and save intervals at 1/8 epoch; when infeasible, fails with suggestions | Deterministic |
+| (agent) | When needed, edits the `overrides` in the lock, each with a reason | **Agent decision point**, recorded |
+| `ojh launch LOCK` | Runs in tmux, in order: acquire and lock GPUs → train each seed in turn → finalize automatically → write the done marker (with the exit code). **Returns right after starting** with the session name, log path and done marker | Deterministic |
+| `ojh status RUN` | Reads the log and reports the current step / total steps, the latest evaluation, the estimated time left and the GPUs in use; the output is short | Deterministic |
+| `ojh finalize RUN` | Select the checkpoint → reload and score question by question → train the baselines → set thresholds → comparison table and gate → write the run card and register (sections 9–11). Called automatically when launch finishes, and can also be rerun on its own | Deterministic |
+| `ojh eval-report RUN --allow-report` | Evaluates on the report part with the locked checkpoint and thresholds; **the flag must be given explicitly** | Deterministic |
+| `ojh table` | Renders the registry as an experiment comparison table | Deterministic |
+| `ojh cleanup RUN` | Lists the unselected checkpoints and their sizes; deletes only with `--confirm`, and the skill requires the agent to ask the user first | User approval |
 
-**实验配置示例**（v1 复现，对应 `examples/dynamicserve_v1_repro.yaml`，路径由使用方填写）：
+**Example experiment config** (the v1 reproduction, matching `examples/dynamicserve_v1_repro.yaml`; the paths are filled in by the user):
 ```yaml
 name: elephant_majority75_repro
 base: elephant-1
-recipe: examples/recipes/elephant_full_fsdp.yaml   # 或使用方自己的配方文件
+recipe: examples/recipes/elephant_full_fsdp.yaml   # or the user's own recipe file
 data:
   adapter: onejev_rows
   train: <DATA>/export_majority75/binary/train.jsonl
-  train_sha256: fe83846076cb6c72…                    # 写完整值
-  eval:                                              # 评测集由使用方显式列出，没列的文件一律不读
+  train_sha256: fe83846076cb6c72…                    # write the full value
+  eval:                                              # eval sets are listed explicitly by the user; files not listed are never read
     val_id:
       train_labels: <DATA>/export_majority75/binary/val_id.jsonl
     val_catood:
       train_labels: <DATA>/export_majority75/binary/val_catood.jsonl
-  split_file: <RUN>/train/splits.json                # 可选；固定读取，不重新切分
+  split_file: <RUN>/train/splits.json                # optional; read as it is, never re-split
 fields:
-  label: target.yes                                  # 正类在 target 里的键
-  group: meta.category                               # 可选：分组（类别）
-  consistency: meta.f                                # 可选：逐题一致比例，用于预算下的承接率
-  text: messages                                     # 基线用的文本：state.messages 拼成 "role: content"
+  label: target.yes                                  # the key of the positive class in target
+  group: meta.category                               # optional: group (category)
+  consistency: meta.f                                # optional: per-question consistency, for the share at budget
+  text: messages                                     # baseline text: state.messages joined as "role: content"
 evaluator:
   type: binary_decision
   budgets: [0.10, 0.15]
@@ -194,331 +194,331 @@ seeds: [42]
 gpus: 4
 overrides: {}
 ```
-机器配置可选（第 15 节）；有就加 `--machine <使用方的机器配置>`。
+The machine config is optional (section 15); when there is one, add `--machine <the user's machine config>`.
 
-**训练子集**：做消融（例如只用部分题型，或按条数抽样做规模对比）时，常要从同一份数据版本里取子集。`prepare` 支持在实验配置里声明：
+**Training subsets**: ablations (e.g. using only some question types, or sampling by count for scale comparisons) often need a subset of the same data version. `prepare` supports declaring it in the experiment config:
 ```yaml
 subset:
-  where: {meta.pair_design: full}   # 按字段取值过滤
-  n: 1000                           # 可选：抽样条数
+  where: {meta.pair_design: full}   # filter by field values
+  n: 1000                           # optional: number of rows to sample
   seed: 7
 ```
-派生出的子集文件、规则和 sha256 都写进 lock，这样数据来源不会断。
+The derived subset file, its rule and its sha256 all go into the lock, so the data lineage is never broken.
 
-**训练标签和参照标签分开**：v1 的软标签消融用软标签训练，并按软标签 NLL 选模；但阈值和门是按 majority75 硬标签和 `meta.f` 算的。因此每个评测集可以给两份标签：
-- `train_labels`：选模时算 NLL 用，必须和训练用的标签版本相同；
-- `reference`：定阈值、算 AUC、判门、取一致比例用；不写就和 `train_labels` 相同。
+**Training labels and reference labels are separate**: v1's soft-label ablation trained on soft labels and selected checkpoints by soft-label NLL, but its thresholds and gate were computed on the majority75 hard labels and `meta.f`. So each eval set can have two label files:
+- `train_labels`: for the NLL during checkpoint selection; must be the same label version as the one trained on;
+- `reference`: for thresholds, AUC, the gate and the consistency; when not set, the same as `train_labels`.
 
-两份按 id 关联，只用两边都有的 id；被去掉的 id 记进记录卡。登记表里同时写训练标签版本和参照标签版本。
+The two are joined by id, and only ids present in both are used; dropped ids go into the run card. The registry records both the training label version and the reference label version.
 
-## 8. 画像和解析规则
+## 8. Profiles and resolution rules
 
-**机器配置**由使用方提供（每人每台机器一份）。repo 只带一份 `examples/machine.example.yaml` 作为模板。可配置的键：
-- Python 环境路径、基座模型目录、`out_root`、登记表路径；
-- GPU 规则：
-  - 可用卡列表或排除列表；
-  - 最小空闲显存；
-  - 锁目录（可选，不配就不加锁）；
-  - 取卡顺序（默认按空闲显存从多到少）；
-  - 等卡超时（默认 1 小时）；
-  - `gpu_source`：`scan`（默认）或 `preassigned`。
-- 禁止写入的目录；环境变量（例如 `HF_HUB_OFFLINE=1`）。
+**The machine config** is provided by the user (one per person per machine). The repo ships only `examples/machine.example.yaml` as a template. Configurable keys:
+- the Python environment path, the base model directory, `out_root`, the registry path;
+- GPU rules:
+  - a list of usable GPUs, or an exclude list;
+  - the minimum free memory;
+  - the lock directory (optional; no locks when not set);
+  - the GPU order (by default the most free memory first);
+  - the GPU wait timeout (default 1 hour);
+  - `gpu_source`: `scan` (default) or `preassigned`.
+- Directories that must not be written; environment variables (e.g. `HF_HUB_OFFLINE=1`).
 
-代码里不出现任何个人路径或机器取值。
+No personal path or machine value appears in the code.
 
-**GPU 来源**：
-- `scan`：扫描 `nvidia-smi`，按配置筛卡、加锁：每 30 秒查一次，最长等 `wait_timeout_s`，直到有足够的卡同时满足空闲显存 ≥ `min_free_mib`、卡上没有其他计算进程（查不到进程列表也算不满足；`ojh run --allow-shared` 才允许共用，记进 lock）；超时报错时逐卡写明最后一次检查时的原因（显存不够、别人的进程、被锁住）。resolve 只按显存估算和当前空闲显存判断放不放得下，`min_free_mib` 和进程留给 runner 等。多人共用一台机器时，锁目录必须配成所有人都能写的共享路径；放在个人 home 下互斥不了。
-- `preassigned`：启动前已设好 `CUDA_VISIBLE_DEVICES`（例如调度系统分配的卡），直接用这些卡，跳过扫描和加锁。
-- `explicit`：用 `ojh run --gpus i,j` 指定的卡（第 15 节）。没有机器配置时默认就是它；`--gpus` 给了卡号时也按它处理。
+**GPU source**:
+- `scan`: scans `nvidia-smi`, filters GPUs by the config and locks them: checks every 30 seconds, for at most `wait_timeout_s`, until enough GPUs at once have free memory ≥ `min_free_mib` and no other compute process (a process list that can't be read also counts as not meeting this; sharing is allowed only with `ojh run --allow-shared`, recorded in the lock); on timeout the error states, per GPU, the reason at the last check (not enough memory, someone else's process, locked). resolve judges whether the run fits only from the memory estimate and the current free memory, and leaves `min_free_mib` and the processes for the runner to wait on. When several people share one machine, the lock directory must be configured as a shared path everyone can write; under a personal home it excludes no one.
+- `preassigned`: `CUDA_VISIBLE_DEVICES` was set before launch (e.g. GPUs assigned by a scheduler); those GPUs are used directly, skipping the scan and the locks.
+- `explicit`: the GPUs named by `ojh run --gpus i,j` (section 15). It is the default without a machine config, and it also applies whenever `--gpus` gives GPU ids.
 
-**基座 catalog**：
+**Base model catalog**:
 
-| 基座 | 来源 | 结构 | 注意力 / 读出 | 发布时的配方 |
+| Base model | Source | Architecture | Attention / readout | Recipe at release |
 |---|---|---|---|---|
-| joey-1 | `baselabs/joey-1@9efbe48` | Qwen3.5-2B（HF 元数据显示约 3B） | noncausal / slot_lm | lr 1e-5，1 epoch，16×H100 |
-| elephant-1 | `baselabs/elephant-1@b3f8a93` | Qwen3.5-9B | noncausal / slot_lm | lr 3.5e-6，1 epoch，128×H100，FSDP |
-| mammoth-1 | `baselabs/mammoth-1`（revision 实现时固定） | Qwen3.5-27B | noncausal / slot_lm | lr 2.7e-6，1 epoch，72×GB300，FSDP |
+| joey-1 | `baselabs/joey-1@9efbe48` | Qwen3.5-2B (about 3B per the HF metadata) | noncausal / slot_lm | lr 1e-5, 1 epoch, 16×H100 |
+| elephant-1 | `baselabs/elephant-1@b3f8a93` | Qwen3.5-9B | noncausal / slot_lm | lr 3.5e-6, 1 epoch, 128×H100, FSDP |
+| mammoth-1 | `baselabs/mammoth-1` (revision pinned at implementation) | Qwen3.5-27B | noncausal / slot_lm | lr 2.7e-6, 1 epoch, 72×GB300, FSDP |
 
-每个条目还要写清：
-- 权重的 sha256；
-- 是否多模态，多模态的加 `--multimodal`；
-- 视觉塔冻结，即加 `--full-finetune`、不加 `--train-vision`。
+Each entry also states:
+- the sha256 of the weights;
+- whether it is multimodal; multimodal ones get `--multimodal`;
+- that the vision tower is frozen, i.e. `--full-finetune` is given and `--train-vision` is not.
 
-**示例配方**（取自 DynamicServe v1，只作示例，不是默认值）：
+**Example recipes** (taken from DynamicServe v1; examples only, not defaults):
 
-| 示例配方 | 设置 |
+| Example recipe | Settings |
 |---|---|
-| `elephant_full_fsdp` | 4 卡 FSDP，lr 3.5e-6，1 epoch，brier 1，warmup 0.03，weight decay 0，max-grad-norm 1，max-len 16384，batch-tokens 16384，max-rows 8，accum-rows 32，bf16，noncausal，slot_lm |
-| `joey_full_1gpu` | 1 卡，lr 1e-5，brier 0，max-rows 1，accum-rows 32，其余同上；只训 1 epoch（实测 1 epoch 后过拟合） |
-| `joey_lora_1gpu` | 1 卡 LoRA，r 32，alpha 64，dropout 0.05，目标模块用 OneJev 默认（所有线性投影），其余同 `joey_full_1gpu`；学习率等超参没有实测，是起点而不是推荐值 |
-| `mammoth_lora_ddp` | mammoth-1 多卡 LoRA（DDP），LoRA 参数同上，开 `--lora-autocast`；超参同样没有实测 |
+| `elephant_full_fsdp` | 4-GPU FSDP, lr 3.5e-6, 1 epoch, brier 1, warmup 0.03, weight decay 0, max-grad-norm 1, max-len 16384, batch-tokens 16384, max-rows 8, accum-rows 32, bf16, noncausal, slot_lm |
+| `joey_full_1gpu` | 1 GPU, lr 1e-5, brier 0, max-rows 1, accum-rows 32, otherwise as above; trains 1 epoch only (in practice it overfits after 1 epoch) |
+| `joey_lora_1gpu` | 1-GPU LoRA, r 32, alpha 64, dropout 0.05, OneJev's default target modules (all linear projections), otherwise as `joey_full_1gpu`; the learning rate and the other hyperparameters are untested, a starting point rather than a recommendation |
+| `mammoth_lora_ddp` | mammoth-1 multi-GPU LoRA (DDP), LoRA parameters as above, with `--lora-autocast`; the hyperparameters are likewise untested |
 
-**解析规则**（初始值，用 plan-only 和复现实验校准）：
-- **训练方式：全参或 LoRA，由配方指定**。OneJev 命令行默认是 LoRA，加 `--full-finetune` 才是全参；所以每份配方都必须显式写 `mode: full` 或 `mode: lora`，harness 不依赖 OneJev 的默认值。
-  - **全参**：
-    - 加 `--full-finetune`，不加 `--train-vision`，视觉塔冻结；
-    - fp32 主权重加 bf16 autocast 前向；
-    - 只有全参才能用 FSDP。
-  - **LoRA**：
-    - 参数包括 r、alpha、dropout、目标模块，以及可选的 `--lora-autocast`；
-    - OneJev 的 `--fsdp` 只支持全参（代码里直接报错 "--fsdp shards a full fine-tune"），所以多卡 LoRA 只能用 DDP，每张卡都要放一份完整的 bf16 基座权重。
-- **卡数和并行方式**：
-  - 卡数以配方或实验配置为准；拿不到足够的卡时报错，并列出替代方案（等卡、减卡、换配方）。
-  - 全参：基座 ≥ 9B 时用 FSDP；单卡用单进程；多卡且不用 FSDP 时用 DDP。
-  - LoRA：单卡用单进程，多卡用 DDP。
-- **放不放得下**：按下面的口径粗算，再和候选卡的实际空闲显存比较。实际以 plan-only 和试跑为准；粗算的系数在 A1、A4、A7 跑完后校准。
-  - 全参约需 16 字节/参数。FSDP 时按卡数平摊；不用 FSDP 时每张卡都要放下全部。
-  - LoRA 约需 2 字节/参数的 bf16 基座，加上 adapter 和激活，每张卡都要放下。
-- **放不下怎么办**：`resolve` 报“不可行”，列出可行的替代方案（加卡、换更小的基座、换另一种训练方式），**不自动切换**。每条替代方案都是能直接运行、能通过同样检查的 `ojh run` 命令；要换训练方式，用户同意后用 `--recipe` 换成另一种训练方式的配方。
-  - 例：mammoth-1 全参约需 430 GB，4×A100-80GB 放不下；改 LoRA 时每卡约需 54 GB 权重再加激活，必须用空闲显存足够的卡。在 DynamicServe 的共享 A100 上，“空闲 ≥ 48 GB”的筛卡门槛不够，需要配置更高的门槛或者用独占的卡。
-- **评测和保存间隔**：每 epoch 步数取 plan-only 的实际结果（设 `PLAN_WORLD=卡数`），间隔取 ceil(步数 ÷ 8)。
-- **FLA kernel 报错**：故障表给出 `--disable-fla-kernels`，但要以 override 的形式写进 lock，不能悄悄加。
+**Resolution rules** (initial values, calibrated with plan-only and the reproduction experiments):
+- **Training mode: full fine-tuning or LoRA, set by the recipe**. OneJev's command line defaults to LoRA, and only `--full-finetune` makes it full; so every recipe must state `mode: full` or `mode: lora` explicitly, and the harness doesn't rely on OneJev's default.
+  - **Full fine-tuning**:
+    - `--full-finetune` without `--train-vision`, the vision tower frozen;
+    - fp32 master weights with a bf16 autocast forward pass;
+    - only full fine-tuning can use FSDP.
+  - **LoRA**:
+    - the parameters are r, alpha, dropout, the target modules, and optionally `--lora-autocast`;
+    - OneJev's `--fsdp` supports only full fine-tuning (the code fails outright with "--fsdp shards a full fine-tune"), so multi-GPU LoRA can only use DDP, with a full bf16 copy of the base weights on every GPU.
+- **GPU count and parallelism**:
+  - The GPU count comes from the recipe or the experiment config; when not enough GPUs are available it fails and lists alternatives (wait for GPUs, fewer GPUs, another recipe).
+  - Full fine-tuning: FSDP for base models ≥ 9B; a single process on one GPU; DDP on several GPUs without FSDP.
+  - LoRA: a single process on one GPU, DDP on several.
+- **Whether it fits**: a rough estimate by the rules below, compared with the actual free memory of the candidate GPUs. plan-only and a trial run are what count; the coefficients of the rough estimate are calibrated once A1, A4 and A7 have run.
+  - Full fine-tuning needs about 16 bytes/parameter. With FSDP it is spread over the GPUs; without FSDP every GPU must hold all of it.
+  - LoRA needs about 2 bytes/parameter for the bf16 base model, plus the adapter and the activations, on every GPU.
+- **When it doesn't fit**: `resolve` reports "infeasible", lists the feasible alternatives (more GPUs, a smaller base model, the other training mode), and **doesn't switch automatically**. Every alternative is an `ojh run` command that can be run directly and passes the same checks; to change the training mode, once the user agrees, use `--recipe` to move to a recipe of the other training mode.
+  - E.g. mammoth-1 full fine-tuning needs about 430 GB and doesn't fit on 4×A100-80GB; with LoRA each GPU needs about 54 GB for the weights plus the activations, so GPUs with enough free memory are required. On DynamicServe's shared A100s the "free ≥ 48 GB" GPU filter is not enough; configure a higher threshold or use dedicated GPUs.
+- **Eval and save intervals**: the steps per epoch are the actual plan-only result (with `PLAN_WORLD=GPU count`), and the interval is ceil(steps ÷ 8).
+- **FLA kernel errors**: the troubleshooting table gives `--disable-fla-kernels`, but it must go into the lock as an override, never be added silently.
 
-**lock 文件**写下全部内容，执行时只读它：
-- 训练方式（全参或 LoRA）及其参数；
-- OneJev 的完整命令行、卡数、seed 列表；
-- 数据路径和 sha256（包括派生子集的规则）；
-- 基座的 revision 和 sha256；OneJev 的 revision 和补丁的 sha256；
-- 环境指纹：训练用 python 的已装包列表（`importlib.metadata`，所以 uv 建的没有 pip 的 venv 也行）的哈希和个数、驱动版本、`setup.sh` 写进 venv 的记录（uv 版本等）；
-- 评测器的配置；
-- `overrides` 及每项的原因。
+**The lock file** records everything, and execution reads only it:
+- the training mode (full fine-tuning or LoRA) and its parameters;
+- OneJev's full command line, the GPU count, the list of seeds;
+- data paths and sha256 (including the rules of derived subsets);
+- the base model's revision and sha256; OneJev's revision and the patch's sha256;
+- the environment fingerprint: the hash and count of the training python's installed packages (from `importlib.metadata`, so a venv built by uv without pip works too), the driver version, and the record `setup.sh` wrote into the venv (uv version and so on);
+- the evaluator config;
+- the `overrides` and each one's reason.
 
-## 9. 训练、选模和打分
+## 9. Training, checkpoint selection and scoring
 
-- **训练入口**：harness 有自己的训练入口 `train_entry`。它只替换 OneJev 的 `sft.run_evals`；训练循环、loss、优化器和保存都不动，做法和 v1 的 `publisher_native_train.py` 一样。替换后的评测：
-  - 每次评测按每批 1 行逐题打分，把每个评测集每道题的选项概率写成 `<集合>-step<N>.jsonl`；
-  - 在 `log.jsonl` 里写一条评测事件，内容是 `train_labels` 上的 NLL。
+- **Training entry point**: the harness has its own training entry point, `train_entry`. It replaces only OneJev's `sft.run_evals`; the training loop, loss, optimizer and saving are untouched, the same way as v1's `publisher_native_train.py`. The replacement evaluation:
+  - at each evaluation, scores question by question with 1 row per batch, and writes the option probabilities of every question in each eval set to `<set>-step<N>.jsonl`;
+  - writes an eval event to `log.jsonl` whose content is the NLL on `train_labels`.
   
-  这样做的原因：
-  - v1 elephant 的 select NLL 0.457 就是这样算出来的；OneJev 自带的评测按 `max_rows` 成批，bf16 下数值会略有差别。
-  - 每一步都有逐题预测，选模和后续分析都不用重新打分。
-- **可选审计**：确认冻结的视觉塔权重在训练前后没有变化，并确认第一个正学习率的 step 确实更新了参数（沿用 v1 wrapper 的检查）。
-- **训练中评测用的数据**：只用每个评测集的 select 部分（第 10 节）。
-- **选模**：select 合并集上 NLL 最低的 checkpoint，同分取更早的一步，不含 step 0。插件可以换成别的规则。
-- **选中之后**：保存、重载，再用 OneJev 的打分路径（`train.common.batch_scores`，按 checkpoint 保存的读出设置，每批 1 行）复评一次。复评的 NLL 应与训练时一致，不一致就把 run 标成 `failed`。
-- **LoRA 的 checkpoint**：OneJev 每次保存的是 adapter。处理方式如下：
-  - 重载复评时加载“固定 revision 的基座 + 选中的 adapter”；
-  - 实验配置里写了 `merge: true` 时，finalize 再把选中的 adapter 合并进基座，另存一个完整模型目录（带上读出设置），用合并后的模型再复评一次，结果应与“基座 + adapter”一致（初定容差 1e-3，bf16 合并会有小误差）；
-  - 默认不合并。合并后的目录很大，同样只列为删除候选，不自动删除。
-- **问题文本**：直接读每行自带的 `question` 字段，不另外传问题文件。DynamicServe 的导出行里就是 v1 打分用的 elephant_r8 问题文本；验收 A2 会核实两者的打分结果一致。
+  The reasons:
+  - v1 elephant's select NLL of 0.457 was computed exactly this way; OneJev's own evaluation batches by `max_rows`, and in bf16 the numbers differ slightly.
+  - Every step has per-question predictions, so neither checkpoint selection nor later analysis needs to rescore.
+- **Optional audit**: confirm that the weights of the frozen vision tower are unchanged before and after training, and that the first step with a positive learning rate really updated the parameters (the checks of the v1 wrapper).
+- **Data for the evaluations during training**: only the select part of each eval set (section 10).
+- **Checkpoint selection**: the checkpoint with the lowest NLL on the pooled select set, the earlier step on a tie, step 0 excluded. A plugin can substitute another rule.
+- **After selection**: save, reload, and rescore once with OneJev's scoring path (`train.common.batch_scores`, with the readout settings saved in the checkpoint, 1 row per batch). The rescored NLL should match the one from training; if it doesn't, the run is marked `failed`.
+- **LoRA checkpoints**: OneJev saves an adapter each time. They are handled as follows:
+  - the reload for rescoring loads "the base model at the pinned revision + the selected adapter";
+  - when the experiment config sets `merge: true`, finalize also merges the selected adapter into the base model, saves a separate full model directory (with the readout settings), and rescores once more with the merged model; the result should match "base model + adapter" (initial tolerance 1e-3; a bf16 merge has a small error);
+  - no merge by default. The merged directory is large, and it too is only listed as a deletion candidate, never deleted automatically.
+- **Question text**: read directly from each row's own `question` field; no separate question file is passed. DynamicServe's exported rows hold exactly the elephant_r8 question text v1 scored with; acceptance check A2 verifies that the scores from the two agree.
 
-## 10. 评测器和基线（都在训练侧）
+## 10. Evaluator and baselines (all on the training side)
 
-**通用输入约定**：约定的是格式，不是路径。
-- 训练文件和评测文件：在实验配置里显式列出，没列出的文件一律不读。
-- 标签字段 `fields.label`：正类在 `target` 里的键。
-- 可选的分组字段 `fields.group`。
-- 可选的切分文件 `data.split_file`：结构是 `{评测集名: {"assignment": {id: "select" | "report"}}}`；DynamicServe 的 `splits.json` 正好是这个结构。没有切分文件时，整个评测集都算 select。
-- 可选的一致比例字段 `fields.consistency`：给了才计算“预算下的承接率”。
-- 基线文本 `fields.text`：
-  - `messages`：把 `state.messages` 拼成每行一条 "role: content"，和 v1 的基线一致；
-  - `state_json`：把 state 序列化成 JSON；
-  - 也可以由适配器指定一个函数。
+**General input conventions**: the conventions are about formats, not paths.
+- Training and eval files: listed explicitly in the experiment config; files not listed are never read.
+- Label field `fields.label`: the key of the positive class in `target`.
+- An optional group field `fields.group`.
+- An optional split file `data.split_file`: structured as `{eval set name: {"assignment": {id: "select" | "report"}}}`; DynamicServe's `splits.json` has exactly this structure. Without a split file, the whole eval set counts as select.
+- An optional consistency field `fields.consistency`: the "share at budget" is computed only when it is given.
+- Baseline text `fields.text`:
+  - `messages`: joins `state.messages` into one "role: content" per line, as v1's baselines did;
+  - `state_json`: serializes the state as JSON;
+  - or a function named by the adapter.
 
-**内置评测器 `binary_decision`**：
-- **select 合并集**：所有评测集的 select 部分合起来，用于选模和定阈值。v1 复现时，它必须和现有的 `train/data/select.jsonl`（380 行）完全一致。
-- **阈值**：在 select 合并集上锁定：
-  - 一个最佳 Jaccard 阈值；
-  - 给了一致比例字段时，再为每个预算各锁定一个阈值，满足“不一致率 ≤ 预算”。
+**The built-in evaluator `binary_decision`**:
+- **Pooled select set**: the select parts of all eval sets together, used for checkpoint selection and thresholds. For the v1 reproduction it must be identical to the existing `train/data/select.jsonl` (380 rows).
+- **Thresholds**: locked on the pooled select set:
+  - one best-Jaccard threshold;
+  - when a consistency field is given, one more threshold for each budget, satisfying "inconsistency rate ≤ budget".
 
-  不一致率 = 所有判为正类的题的 (1 − 一致比例) 的平均值，不用 0/1 标签计算。每个阈值都按评测集分别报告实际不一致率；在合并集上满足预算的阈值，在单个评测集上可能超出。
-- **指标**：在每个评测集的 select 部分、以及 select 合并集上计算：
-  - AUC；
-  - 组内 AUC（需要分组字段）；
-  - 各预算下的正类承接率（需要一致比例字段）；
-  - 各自最佳阈值下的 Jaccard；
-  - ECE。
-- **对照组**（finalize 时自动计算，用同一份训练数据、同一批 select 题）：
-  - **TF-IDF**：完整照搬 v1 的 `TextBaseline`（`data_pipeline_v2/sanity_check/step1_data/cheap_baseline.py`），代码复制进 `harness/baselines/` 并注明出处：
-    - 特征：词 1–2 gram 和字符（`char_wb`）2–5 gram 的 TF-IDF（`min_df=2`，`sublinear_tf`，各最多 20 万维），再加一维 log1p(文本长度) ÷ 10；
-    - 模型：逻辑回归，`max_iter=2000`。软目标的做法是每题复制成一正一负两条，权重分别是 y 和 1 − y（各加 1e-9）；
-    - 正则强度在 {1, 10, 100} 中选：在训练题上做 3 折交叉验证（`KFold`，打乱，种子 0），取留出 AUC 最高的。训练题少于 60 道时固定用 10。
-  - **分组先验**：给了分组字段时计算，取训练集每组的平均标签；未见过的组用总体平均。
-  - **全选正类**：承接率 100%，报告此时的不一致率。
-  - **oracle**：给了一致比例字段时计算，直接用真实的一致比例排序。
-- **门**（可以在实验配置里关掉）：在每个评测集的 select 部分上，路由器的 AUC 和组内 AUC 都要高于 TF-IDF 和分组先验（第 15 节起：高于注册基线中可用的最好一个，含 length）。不过就把 run 标成 `failed`，但记录照常写。
-- **报告**：对比表把路由器和所有对照组放在一起，按评测集分别列出。
-- **report 和 test**：
-  - `ojh eval-report` 只有加 `--allow-report` 才评 report 部分，用的是锁定的 checkpoint 和阈值，不重新调参；
-  - split 是 test 的行一律拒绝读取，除非显式加 `--allow-test`。这种情况要用户批准，并写进记录。
+  Inconsistency rate = the mean of (1 − consistency) over all questions judged positive, not computed from 0/1 labels. Every threshold also reports its actual inconsistency rate per eval set; a threshold that meets the budget on the pooled set may exceed it on a single eval set.
+- **Metrics**: computed on the select part of each eval set and on the pooled select set:
+  - AUC;
+  - within-group AUC (needs the group field);
+  - the positive share at each budget (needs the consistency field);
+  - Jaccard at each method's own best threshold;
+  - ECE.
+- **Baselines** (computed automatically at finalize, with the same training data and the same select questions):
+  - **TF-IDF**: a complete port of v1's `TextBaseline` (`data_pipeline_v2/sanity_check/step1_data/cheap_baseline.py`), with the code copied into `harness/baselines/` and its origin noted:
+    - features: TF-IDF of word 1–2 grams and character (`char_wb`) 2–5 grams (`min_df=2`, `sublinear_tf`, at most 200,000 dimensions each), plus one dimension of log1p(text length) ÷ 10;
+    - model: logistic regression, `max_iter=2000`. For soft targets, each question is duplicated into one positive and one negative row with weights y and 1 − y (each plus 1e-9);
+    - the regularization strength is chosen from {1, 10, 100}: 3-fold cross-validation on the training questions (`KFold`, shuffled, seed 0), taking the highest held-out AUC. With fewer than 60 training questions it is fixed at 10.
+  - **Group prior**: computed when a group field is given; the mean label of each group in the training set, with the overall mean for unseen groups.
+  - **All positive**: a share of 100%, reporting the inconsistency rate there.
+  - **oracle**: computed when a consistency field is given, ranking directly by the true consistency.
+- **Gate** (can be turned off in the experiment config): on the select part of each eval set, the router's AUC and within-group AUC must both beat TF-IDF and the group prior (from section 15 on: beat the best available registered baseline, length included). If it doesn't, the run is marked `failed`, but the record is still written as usual.
+- **Report**: the comparison table puts the router and every baseline together, per eval set.
+- **report and test**:
+  - `ojh eval-report` evaluates the report part only with `--allow-report`, using the locked checkpoint and thresholds, with no retuning;
+  - rows whose split is test are always refused unless `--allow-test` is given explicitly. That needs user approval and goes into the record.
 
-**其他任务的插件**：二分类以外的任务（例如多选一、多档位），由使用方按路径指定插件。repo 只放接口说明：
+**Plugins for other tasks**: tasks other than binary decisions (e.g. one-of-many choice, multi-level scores) are handled by a plugin the user names by its path. The repo holds only the interface description:
 
-| 钩子 | 作用 | 不提供时 |
+| Hook | Purpose | When not provided |
 |---|---|---|
-| `validate(rows)` | 任务特有的数据检查 | 不检查 |
-| `select_rule(events)` | 选模规则 | NLL 最低 |
-| `calibrate(preds, rows)` | 决策阈值 | 不定阈值 |
-| `baselines(train_rows, eval_rows)` | 对照组 | 只有 TF-IDF 和分组先验 |
-| `acceptance(preds, rows)` | 指标和门 | 只报 NLL、准确率、ECE |
+| `validate(rows)` | Task-specific data checks | No check |
+| `select_rule(events)` | Checkpoint selection rule | Lowest NLL |
+| `calibrate(preds, rows)` | Decision thresholds | No thresholds |
+| `baselines(train_rows, eval_rows)` | Baselines | Only TF-IDF and group prior |
+| `acceptance(preds, rows)` | Metrics and gate | Only NLL, accuracy, ECE |
 
-## 11. 记录和登记
+## 11. Records and registry
 
-每个 run 一个目录 `<out_root>/<exp>/<run_id>/`，里面有：
-- `run.lock.yaml`，以及实际执行的命令；
-- 环境指纹、所用 GPU 的 UUID 和型号；
-- OneJev 的 `args.json` 和 `log.jsonl`；每一步的逐题预测；checkpoint；
-- 选中 checkpoint 重载后的逐题预测 `predictions_select.jsonl`；
-- `thresholds.json`、`comparison.json`（路由器加对照组的指标和门）；
-- `timing.json`：墙钟时间，以及 GPU 时间 = 训练耗时 × 卡数；
-- `RUN_CARD.md`：一页摘要；
-- `status`：`running`、`done`、`failed` 或 `incomplete`。
+Each run has a directory `<out_root>/<exp>/<run_id>/` that contains:
+- `run.lock.yaml`, and the commands actually run;
+- the environment fingerprint, and the UUIDs and models of the GPUs used;
+- OneJev's `args.json` and `log.jsonl`; the per-question predictions at every step; the checkpoints;
+- the per-question predictions of the selected checkpoint after reloading, `predictions_select.jsonl`;
+- `thresholds.json`, `comparison.json` (the metrics and gate of the router plus the baselines);
+- `timing.json`: the wall time, and GPU time = training time × GPU count;
+- `RUN_CARD.md`: a one-page summary;
+- `status`: `running`, `done`, `failed` or `incomplete`.
 
-finalize 完成后，往登记表追加一行，包含：
-- 实验名、run id、seed；
-- 训练标签版本、参照标签版本、数据 sha256；
-- 基座、配方、OneJev 版本；
-- GPU 型号和卡数、GPU 时间；
-- 训练方式；选中的 step 和 checkpoint 的 sha256（LoRA 记 adapter 的 sha256 和基座 revision，合并了就再记合并后模型的 sha256）；
-- 主要指标、对照组指标、门的结果；
-- overrides；
-- 一句话结论（由 agent 填写，写明依据）。
+After finalize, a row is appended to the registry with:
+- experiment name, run id, seed;
+- training label version, reference label version, data sha256;
+- base model, recipe, OneJev version;
+- GPU model and count, GPU time;
+- training mode; the selected step and the checkpoint's sha256 (for LoRA, the adapter's sha256 and the base model revision, plus the merged model's sha256 when it was merged);
+- the main metrics, the baseline metrics, the gate result;
+- overrides;
+- a one-sentence conclusion (filled in by the agent, stating its basis).
 
-缺任何一项就标 `incomplete`，`ojh table` 默认不显示这类 run。
+If any item is missing the record is marked `incomplete`, and `ojh table` hides such runs by default.
 
-**多 seed**：一份配置里的多个 seed 依次运行（v1 不并行）。finalize 在每个 seed 完成后各写一条记录，全部结束后再写一条汇总，给出各指标的均值和标准差。
+**Multiple seeds**: the seeds in one config run one after another (no parallelism in v1). finalize writes one record for each seed as it completes, and once all are done one more summary record with the mean and standard deviation of each metric.
 
-## 12. Agent skill
+## 12. Agent skills
 
-**主 skill `training-with-onejev`**：
-- 什么时候用；
-- 流程：prepare → resolve → launch → status → finalize；
-- 三个判断点：改 override、写适配器、按故障表处理；
-- 全参放不下时，可以列出 LoRA 方案（resolve 的替代方案里有完整的 `ojh run … --recipe <LoRA 配方>`）；用户同意后才切换，用 `--recipe` 换成 LoRA 配方，不用 `mode` 覆盖（配方里的其他设置，如 `fsdp: true`，和 LoRA 不兼容）；同一组对比实验里，全参和 LoRA 的结果要分开看，不能混在一起比；
-- 审批规则：删 checkpoint、用 report 或 test、推送 repo，都要先问用户；
-- 长任务规则：launch 返回后立即回报会话名、日志和完成标记，不轮询；
-- 故障表：
-  - OOM：按表依次降低 `batch_tokens` 和 `max_rows`；
-  - FLA kernel 报错；
-  - NCCL 超时；
-  - plan-only 失败（多半是数据或适配器的问题）；
-  - 等卡超时；
-  - 复评 NLL 对不上。
+**Main skill `training-with-onejev`**:
+- when to use it;
+- the flow: prepare → resolve → launch → status → finalize;
+- three decision points: editing an override, writing an adapter, handling errors by the troubleshooting table;
+- when full fine-tuning doesn't fit, a LoRA option can be listed (resolve's alternatives include the full `ojh run … --recipe <LoRA recipe>`); switch only after the user agrees, using `--recipe` to move to the LoRA recipe, not a `mode` override (other settings in the recipe, such as `fsdp: true`, are incompatible with LoRA); within one set of comparison experiments, full fine-tuning and LoRA results are read separately, never mixed in one comparison;
+- approval rules: deleting checkpoints, using report or test, and pushing the repo all require asking the user first;
+- the long-task rule: right after launch returns, report the session name, the log and the done marker, and don't poll;
+- the troubleshooting table:
+  - OOM: lower `batch_tokens` and then `max_rows` by the table;
+  - FLA kernel errors;
+  - NCCL timeouts;
+  - plan-only failures (most likely a data or adapter problem);
+  - GPU wait timeouts;
+  - rescored NLL mismatches.
 
-**数据 skill `adapting-data-for-onejev`**：
-- OneJev 行格式：`id`、`state`、`question{type,instructions,criteria}`、`target`（在标签上的分布）、`meta`、`split`。标签：noul 固定 `yes`/`no`（`criteria` 可省略，写则是 `{"true": …, "false": …}`），choice 是 `criteria` 的键，score 是 `"0"`…；prepare 按这个校验，noul 的 `criteria` 用了别的键（如 `yes`/`no`，OneJev 会忽略）直接报错；
-- 怎么写适配器、怎么自测。
+**Data skill `adapting-data-for-onejev`**:
+- the OneJev row format: `id`, `state`, `question{type,instructions,criteria}`, `target` (a distribution over the labels), `meta`, `split`. Labels: noul is always `yes`/`no` (`criteria` may be omitted; when written it is `{"true": …, "false": …}`), choice uses the keys of `criteria`, score uses `"0"`…; prepare validates by this, and a noul `criteria` with other keys (such as `yes`/`no`, which OneJev ignores) fails outright;
+- how to write an adapter, and how to self-test it.
 
-skill 只描述流程和判断，所有参数都来自机器配置、实验配置和 lock。
+The skills describe only the flow and the judgements; every parameter comes from the machine config, the experiment config and the lock.
 
-## 13. 验收
+## 13. Acceptance
 
-| # | 检查 | 通过标准 |
+| # | Check | Pass criterion |
 |---|---|---|
-| A1 | 复现 v1 elephant：数据 sha256 `fe838460…`（5,695 行），同一份 `splits.json`，示例配方 `elephant_full_fsdp`，seed 42 | 选中 step154 或相邻的 step176（两者 select NLL 只差 0.0003）；select NLL ≈ 0.457，合并 AUC ≈ 0.856，组内 AUC ≈ 0.816；初定容差 NLL ±0.01、AUC ±0.01，GPU 不确定性造成的偏差写进报告 |
-| A2 | 用 harness 对现有的 `ckpt-step154` 重新打分 | 与 `predictions_select_elephant_{val_id,val_catood}.jsonl` 逐题一致（容差 1e-4） |
-| A3 | 内置评测器在 v1 数据上算出的 TF-IDF、分组先验、oracle 和三套阈值 | 与 `gate_elephant.json`、`thresholds_elephant.json` 一致（容差 1e-3） |
-| A4 | joey 示例配方在 1 卡上短跑（`max_steps` 设小值） | 跑完，生成完整的登记记录 |
-| A5 | 换一份机器配置和 `out_root`，模拟另一个人 | 能跑通；代码里搜不到个人路径或机器取值 |
-| A6 | 一个只拿到这个 repo 的新 agent，按 skill 完成 A4 | 不需要额外提示就能完成；发现的 skill 问题都修掉 |
-| A7 | joey LoRA 示例配方在 1 卡上短跑，开 `merge: true` | 跑完并生成完整记录；“基座 + adapter”复评的 NLL 与训练时一致；合并后的模型复评与“基座 + adapter”一致（容差 1e-3）；记录里有 adapter 的 sha256 和基座 revision |
-| A8 | 用 `mammoth_lora_ddp` 只跑 `resolve`，加上 plan-only | 在给定的卡上给出可行或不可行的判断，以及显存估算；不可行时列出替代方案。不要求真正训练 |
+| A1 | Reproduce v1 elephant: data sha256 `fe838460…` (5,695 rows), the same `splits.json`, example recipe `elephant_full_fsdp`, seed 42 | Selects step154 or the adjacent step176 (their select NLL differs by only 0.0003); select NLL ≈ 0.457, pooled AUC ≈ 0.856, within-group AUC ≈ 0.816; initial tolerances NLL ±0.01 and AUC ±0.01, with any deviation caused by GPU nondeterminism written into the report |
+| A2 | Rescore the existing `ckpt-step154` with the harness | Matches `predictions_select_elephant_{val_id,val_catood}.jsonl` question by question (tolerance 1e-4) |
+| A3 | The TF-IDF, group prior, oracle and the three thresholds computed by the built-in evaluator on the v1 data | Match `gate_elephant.json` and `thresholds_elephant.json` (tolerance 1e-3) |
+| A4 | A short run of the joey example recipe on 1 GPU (`max_steps` set to a small value) | Finishes and produces a complete registry record |
+| A5 | Another machine config and `out_root`, simulating another person | Runs through; no personal path or machine value can be found in the code |
+| A6 | A new agent that has only this repo completes A4 by following the skill | Completes it without extra hints; every skill problem found is fixed |
+| A7 | A short run of the joey LoRA example recipe on 1 GPU, with `merge: true` | Finishes and produces a complete record; the "base model + adapter" rescored NLL matches training; the merged model's rescore matches "base model + adapter" (tolerance 1e-3); the record has the adapter's sha256 and the base model revision |
+| A8 | `mammoth_lora_ddp` with only `resolve`, plus plan-only | Gives a feasible or infeasible verdict on the given GPUs, with a memory estimate; lists alternatives when infeasible. Actual training is not required |
 
-A1 是“harness 与旧流程等价”的判据。不通过时，harness 仍可用于新实验，但 README 和每张记录卡都要写明“尚未与 v1 对齐”；排查时先比对训练入口和 v1 wrapper 在评测和审计上的差异。
+A1 is the criterion for "the harness is equivalent to the old flow". If it fails, the harness can still be used for new experiments, but the README and every run card must state "not yet aligned with v1"; debugging starts by comparing how the training entry point and the v1 wrapper differ in evaluation and auditing.
 
-## 14. 留给实现者
+## 14. Left to the implementer
 
-- 命令行框架、包的组织方式、配置解析库；
-- 测试粒度：解析规则、评测器、基线和数据校验要有单元测试；GPU 部分靠验收测试覆盖；
-- `status` 的输出格式（要短）、`RUN_CARD.md` 的版式、`ojh table` 的列；
-- tmux 会话的命名规则（要带用户名，避免和别人冲突）；
-- OOM 降参表的具体档位；
-- LoRA 合并用 OneJev 自带的 `--merge` 逻辑还是 peft 直接合并（要求合并后保留读出设置，并通过 A7 的一致性检查）；
-- `char_wb` 等基线细节以复制过来的 v1 代码为准，A3 负责核对。
+- the command-line framework, the package organization, the config parsing library;
+- test granularity: the resolution rules, the evaluator, the baselines and the data validation need unit tests; the GPU parts are covered by the acceptance tests;
+- the output format of `status` (it must be short), the layout of `RUN_CARD.md`, the columns of `ojh table`;
+- the tmux session naming (it must include the user name, to avoid clashing with others);
+- the concrete levels of the OOM reduction table;
+- whether the LoRA merge uses OneJev's own `--merge` logic or merges directly with peft (the merge must keep the readout settings and pass A7's consistency check);
+- baseline details such as `char_wb` follow the copied v1 code, and A3 checks them.
 
-## 15. 一次性流程（one-shot）
+## 15. One-shot flow
 
-### 分工
+### Division of labor
 
-repo = skill + 固定版本的 OneJev + 脚本。用户只给三样：**数据位置、要用的 GPU、基座**。
+repo = skills + a pinned OneJev + scripts. The user gives only three things: **the data location, the GPUs to use, the base model**.
 
-- **认数据、改数据是 skill 的事**：agent 用 `ojh inspect` 看事实，判断格式和字段（标签、分组、一致比例、文本、split），需要时写适配器，填实验配置。
-- **脚本只做机械的事**：只读的事实、确定性的切分、校验、解析、启动、finalize、结果页。
-- **代码里不做自动格式识别，也不自动选基座**。基座、卡、训练方式由用户定；不可行时报原因和替代方案，不自动切换。
+- **Reading and changing the data is the skill's job**: the agent looks at the facts with `ojh inspect`, decides the format and fields (label, group, consistency, text, split), writes an adapter when needed and fills in the experiment config.
+- **The scripts only do mechanical work**: read-only facts, deterministic splits, validation, resolution, launch, finalize, the result page.
+- **The code does no automatic format detection and picks no base model**. The base model, GPUs and training mode are decided by the user; when the run is infeasible it reports the reason and the alternatives, and never switches automatically.
 
-主路径：`ojh inspect` → agent 写适配器和 `exp.yaml` → `ojh run --base --gpus` → `ojh status` → 读 `RESULT.md`。
+Main path: `ojh inspect` → the agent writes the adapter and `exp.yaml` → `ojh run --base --gpus` → `ojh status` → read `RESULT.md`.
 
 ### `ojh inspect <path> [--json] [--rows N]`
 
-只读，不写任何文件，不做判断。`<path>` 是文件或目录（目录递归，跳过隐藏项）。支持 jsonl、json、csv、tsv；装了 pyarrow 时也读 parquet，否则列进 `skipped`。每个文件（`--json` 的键）：
+Read-only: writes no files and makes no judgements. `<path>` is a file or a directory (directories are walked recursively, skipping hidden entries). Supports jsonl, json, csv and tsv; also parquet when pyarrow is installed, otherwise such files are listed under `skipped`. For each file (the keys of `--json`):
 
-- `type`、`size_bytes`、`rows`；`name_hint`：文件名里的 train/training/val/valid/validation/dev/test/eval；
-- `fields`：每个点分路径（列表元素记作 `[]`，例如 `conversation[].role`）的 `types`（类型计数）、`fill`（填充率）；`distinct`（不同值的个数，超过 500 时改给 `distinct_more_than`）；低基数（≤20 个不同值且不是每行一个）时 `values`（取值和计数），21–500 个时 `top_values`（最多的 20 个及计数）；字符串或整数、平均每个值至少两行、2–500 个不同值的字段标 `group_candidate`（候选的分组字段），同一文件里有 train 行和其他行时再给 `values_only_in_non_train_rows`（只出现在非 train 行的取值个数）；有名为 train 的文件时，其他文件给 `values_not_in_train_files`（各候选分组字段里 train 文件没有的取值个数）；数值的 `min`/`max`/`mean`/`unit_interval`（是否都在 [0,1]）；字符串的 `avg_len`/`text_like`（平均长度 ≥20）；列表的 `avg_items`。csv/tsv 单元格在文本不变时（没有前导零、没有 `+`）才按数统计，id 类列（id、uid、`*_id` 等）一律保持字符串，空单元格算缺失；jsonl、csv、tsv 逐行流式读取；读不了的文件（非 UTF-8 等）在该文件下给出 `error`，其余文件照常；
-- `split_columns`：名字像 split（split、set、fold、partition 等）或取值都像 split 名的低基数字段，及各取值的行数；
-- `split_file`：和 prepare 的读法一致，JSON 里每个带 `assignment` 映射的顶层条目算一个评测集，给出各集的 select/report 数（其他取值计入 `other`，prepare 读到这种行会报错）；条目里的其他键和其他顶层键（如 seed、created、method）忽略，后者列在 `split_file_other_keys`；
-- `onejev`：`passes`、`errors`、`first_errors`，用 `prepare.validate_rows` 检查是否已是 OneJev 行；
-- `samples`：前 N 行（默认 3），字符串截到 200 字符，列表截到 5 项。
+- `type`, `size_bytes`, `rows`; `name_hint`: train/training/val/valid/validation/dev/test/eval in the file name;
+- `fields`: for each dotted path (list elements written as `[]`, e.g. `conversation[].role`) its `types` (type counts) and `fill` (fill rate); `distinct` (the number of distinct values, given instead as `distinct_more_than` above 500); for low cardinality (≤20 distinct values and not one per row) `values` (the values and their counts), and for 21–500 distinct values `top_values` (the 20 most common, with counts); a string or integer field with at least two rows per value on average and 2–500 distinct values is marked `group_candidate` (a candidate group field), and when one file has both train rows and other rows it also gets `values_only_in_non_train_rows` (the number of values that appear only in non-train rows); when there is a file named train, the other files get `values_not_in_train_files` (for each candidate group field, the number of values the train files don't have); numbers get `min`/`max`/`mean`/`unit_interval` (whether all lie in [0,1]); strings `avg_len`/`text_like` (average length ≥20); lists `avg_items`. csv/tsv cells are counted as numbers only when the text would stay unchanged (no leading zero, no `+`), id-like columns (id, uid, `*_id` and so on) always stay strings, and empty cells count as missing; jsonl, csv and tsv are streamed row by row; a file that can't be read (not UTF-8 and so on) gets an `error` under that file, and the other files go on as usual;
+- `split_columns`: low-cardinality fields named like a split (split, set, fold, partition and so on) or whose values all look like split names, with the row count of each value;
+- `split_file`: read the same way prepare reads it: every top-level entry in the JSON that has an `assignment` map counts as an eval set, with the select/report counts of each set (other values are counted in `other`, and prepare fails on such rows); the other keys in an entry and other top-level keys (such as seed, created, method) are ignored, the latter listed in `split_file_other_keys`;
+- `onejev`: `passes`, `errors`, `first_errors`, checking with `prepare.validate_rows` whether the rows are already OneJev rows;
+- `samples`: the first N rows (default 3), with strings cut to 200 characters and lists to 5 items.
 
-test 数据由 `harness/heldout.py` 统一识别（inspect 和 make-split 共用）：所查目录之下任何一级目录名或文件名（以及所查目录本身的名字）以 test 开头（不分大小写）的文件，只数行数（`note` 说明）；行里任何 split 类的键（split、set、subset、partition、fold 等，不分大小写，任意字典深度）或取值像 split 名的列，值以 test 开头的行，在统计字段、取值、样例和 schema 检查之前去掉，只在 `split_columns` 里计数，`test_rows` 给出行数。
+Test data is recognized in one place, `harness/heldout.py` (shared by inspect and make-split): for a file where any directory name or file name below the inspected directory (or the name of the inspected directory itself) starts with test (case-insensitive), only the rows are counted (explained in `note`); rows where any split-like key (split, set, subset, partition, fold and so on, case-insensitive, at any dict depth), or a column whose values look like split names, has a value starting with test are removed before fields, values, samples and the schema check are computed, counted only in `split_columns`, with their row count in `test_rows`.
 
 ### `ojh make-split`
 
-`ojh make-split --out <out> --group <点分字段> [--id <点分字段>] [--seed 20261115] [--frac 0.5] [--mode select-report|holdout] [--allow-test] <file>...`
+`ojh make-split --out <out> --group <dotted field> [--id <dotted field>] [--seed 20261115] [--frac 0.5] [--mode select-report|holdout] [--allow-test] <file>...`
 
-确定性、按组：组键排序后用 `random.Random("<seed>:<集名>")` 打乱，逐组贪心：加入第一部分能让它的行数更接近 `frac × 总行数` 就加入，否则进第二部分。同一组永远在同一边。缺组字段的行直接报错。
+Deterministic and by group: the group keys are sorted, shuffled with `random.Random("<seed>:<set name>")`, and assigned greedily group by group: a group joins the first part if that brings its row count closer to `frac × total rows`, otherwise it goes to the second part. A group always stays on one side. A row missing the group field is an error.
 
-- **select-report**（默认）：每个文件是一个评测集，集名取文件名主干，或写成 `名字=路径`。`--frac` 是 select 的比例。`--out` 是切分文件，格式就是 `data.split_file`：`{集: {"assignment": {id: "select"|"report"}, "seed", "frac", "group", "source", "source_sha256", "rows": {"select", "report"}, "groups": {"select": [...], "report": [...]}}}`。每行的 id 取自 `--id`（点分字段，默认 `id`），一律按文本写入（`7` 写成 `"7"`，`"0007"` 不变；csv/tsv 的单元格按原文读，不转成数，`"1.50"` 不会变成 `"1.5"`），记在 `id_field`；prepare 也按文本匹配切分文件的 id（JSON 的键都是文本，`"0"` 对应 id 为 `0` 的行）；适配器必须产出同样的文本作行 id，所以原始文件不用先转成 OneJev 行。已有的 `--out` 内容不同就拒绝覆盖。
-- **holdout**：只接受一个训练文件，`--frac` 是 val 的比例，`--out` 是**目录**（像 `.json` 文件名的 `--out` 会报错）。写出：
-  - `<out>/train.jsonl`、`<out>/val.jsonl`：原样复制的行，保持源文件顺序，每行一个 JSON 对象；源文件是 csv/tsv 时单元格是文本（标签 `1` 写成 `"1"`，`1.50` 写成 `"1.50"`，id 和分组因此原样保留），适配器要按字符串比较或显式转换（如 `float(r["label"])`），不能写 `== 1`；不加也不改 id，适配器用同一套规则读这两个文件；
-  - `<out>/manifest.json`：`{"mode": "holdout", "source", "source_sha256", "group", "seed", "frac", "rows": {"train", "val"}, "groups": {"train": [...], "val": [...]}, "sha256": {"train.jsonl", "val.jsonl"}}`。
+- **select-report** (default): each file is one eval set, named by its file stem, or written as `name=path`. `--frac` is the select fraction. `--out` is the split file, in exactly the format of `data.split_file`: `{set: {"assignment": {id: "select"|"report"}, "seed", "frac", "group", "source", "source_sha256", "rows": {"select", "report"}, "groups": {"select": [...], "report": [...]}}}`. Each row's id is taken from `--id` (a dotted field, default `id`) and always written as text (`7` is written as `"7"`, `"0007"` stays as it is; csv/tsv cells are read as written, not converted to numbers, so `"1.50"` does not become `"1.5"`), recorded in `id_field`; prepare also matches the split file's ids as text (JSON keys are all text; `"0"` matches the row whose id is `0`); the adapter must produce the same text as the row id, so the raw files need not be converted to OneJev rows first. An existing `--out` with different contents is never overwritten.
+- **holdout**: accepts only one training file; `--frac` is the val fraction; `--out` is a **directory** (an `--out` that looks like a `.json` file name is an error). It writes:
+  - `<out>/train.jsonl`, `<out>/val.jsonl`: the rows copied as they are, in source file order, one JSON object per line; when the source file is csv/tsv the cells stay text (a label `1` is written as `"1"`, `1.50` as `"1.50"`, so ids and groups are kept as they are), and the adapter has to compare strings or convert explicitly (e.g. `float(r["label"])`), never write `== 1`; ids are neither added nor changed, and the adapter reads both files with the same rules;
+  - `<out>/manifest.json`: `{"mode": "holdout", "source", "source_sha256", "group", "seed", "frac", "rows": {"train", "val"}, "groups": {"train": [...], "val": [...]}, "sha256": {"train.jsonl", "val.jsonl"}}`.
 
-  实验配置里 `data.train` 指 `<out>/train.jsonl`，`data.eval.val.train_labels` 指 `<out>/val.jsonl`；不写 `split_file` 时 val 全部算 select。已存在的输出文件不覆盖。
-- test 数据（规则同上；没有所查目录时看文件名和它所在目录的名字）都要 `--allow-test` 才读。
+  In the experiment config, `data.train` points to `<out>/train.jsonl` and `data.eval.val.train_labels` to `<out>/val.jsonl`; without a `split_file`, all of val counts as select. Existing output files are never overwritten.
+- Test data (the same rules as above; without an inspected directory, the file name and the name of the directory it is in are checked) is read only with `--allow-test`.
 
-### `ojh run <exp.yaml> --base <名字> --gpus <i,j,...> [--recipe <路径>] [--machine <m.yaml>] [--allow-test]`
+### `ojh run <exp.yaml> --base <name> --gpus <i,j,...> [--recipe <path>] [--machine <m.yaml>] [--allow-test]`
 
-一次完成 prepare → resolve → launch，立即返回，打印 JSON：`run_dir`、`session`（tmux 会话）、`log`、`done`（DONE 路径）、`base`、`recipe`（`path`、`source`、`mode`）、`gpus`（每张卡的编号、UUID、型号、空闲显存、需要的显存、上面的进程）、`data_sha256`、`machine`（机器配置的来源）、`result`（`RESULT.md` 将出现的位置）。
+prepare → resolve → launch in one go; it returns at once and prints JSON: `run_dir`, `session` (the tmux session), `log`, `done` (the DONE path), `base`, `recipe` (`path`, `source`, `mode`), `gpus` (each GPU's index, UUID, model, free memory, memory needed and the processes on it), `data_sha256`, `machine` (the source of the machine config), `result` (where `RESULT.md` will appear).
 
-- `--base`、`--gpus` 覆盖或补上 `exp.yaml` 里的 `base`、`gpus`（`gpus` 可以写卡号列表）。基座从不自动选：两处都没有就报错并列出 catalog 里的基座。
-- 配方：`--recipe` > `exp.yaml` 的 `recipe` > 基座的 `default_recipes`。
-- resolve 判定不可行时退出码 2，打印替代方案；不换基座、不换配方、不启动。
+- `--base` and `--gpus` override or fill in `base` and `gpus` in `exp.yaml` (`gpus` can be a list of GPU ids). The base model is never picked automatically: when neither gives one, it fails and lists the base models in the catalog.
+- Recipe: `--recipe` > the `recipe` in `exp.yaml` > the base model's `default_recipes`.
+- When resolve finds the run infeasible: exit code 2, and the alternatives are printed; no change of base model or recipe, no launch.
 
-### 实验名和 prepared 目录
+### Experiment name and the prepared directory
 
-prepared 数据放在 `<out_root>/<name>/prepared/`，`prepared.json` 记下生成它的实验文件路径和训练文件路径。`ojh resolve`（以及 `ojh run`、`ojh check`）核对这三样：prepared 数据来自当前的实验文件、来自当前的 `data.train`、训练文件的 sha256 和 prepare 时相同；不符就拒绝，提示 `ojh prepare <exp> --force` 或换名字。另一份实验文件用同一个 `name` 再 prepare（包括 `ojh run`、`ojh check`）时拒绝，避免两个实验互相覆盖数据；同一个文件重跑照常覆盖；`--force` 强制覆盖（已经 resolve 的 run 随后会在 sha256 校验时失败）。skill 建议的名字含数据名、基座、训练方式和卡数。
+Prepared data lives in `<out_root>/<name>/prepared/`, and `prepared.json` records the paths of the experiment file and the training file it was made from. `ojh resolve` (and `ojh run`, `ojh check`) checks three things: the prepared data comes from the current experiment file, it comes from the current `data.train`, and the training file's sha256 is the same as at prepare time; otherwise it refuses, suggesting `ojh prepare <exp> --force` or another name. Preparing again with the same `name` from another experiment file (including through `ojh run` and `ojh check`) is refused, so that two experiments don't overwrite each other's data; rerunning the same file overwrites as usual; `--force` forces the overwrite (a run already resolved then fails at its sha256 check). The skill suggests a name that contains the data name, base model, training mode and GPU count.
 
-### `ojh check`（不看卡的检查）
+### `ojh check` (checks without the GPUs)
 
-参数同 `ojh run`。依次做 prepare、配置和配方、适配器和参数与 prepared 的一致性、plan-only、环境指纹，打印 JSON（每卡显存估算、plan、指纹、数据 sha256），不判断卡、不写 lock、不建 run 目录、不启动。数据 prepare 到 `<out_root>/.check/` 下的临时目录，检查完删除：已有的 `<out_root>/<name>/prepared`（可能正被一个 run 使用）不会被改动；另一份实验文件占用这个名字时，和 `ojh run` 一样拒绝。resolve 本身也按这个顺序：卡放在最后检查，卡忙时不会挡住数据或 plan 的错误。
+The same arguments as `ojh run`. Runs, in order, prepare, the config and recipe, the consistency of the adapter and its args with the prepared data, plan-only and the environment fingerprint, and prints JSON (per-GPU memory estimate, plan, fingerprint, data sha256); it doesn't judge the GPUs, write a lock, create a run directory or launch. The data is prepared into a temporary directory under `<out_root>/.check/`, removed after the check: an existing `<out_root>/<name>/prepared` (perhaps in use by a run) is never touched; when another experiment file holds the name, it refuses just like `ojh run`. resolve itself follows the same order: the GPUs are checked last, so busy GPUs don't hide errors in the data or the plan.
 
-### 指定的卡（`gpu_source: explicit`）
+### Named GPUs (`gpu_source: explicit`)
 
-`--gpus` 列出的每张卡都要：在 nvidia-smi 里存在；不被 `gpu_include`/`gpu_exclude` 排除；空闲显存 ≥ max(resolve 的每卡估算, `min_free_mib`)；卡上没有计算进程（检查时本 run 还没启动，所以看到的进程都不是它的）。卡上有进程时默认拒绝，`ojh run --allow-shared` 才允许共用，记进 lock 的 `machine.gpu.allow_shared`，runner 取卡时沿用。单独运行的 `ojh finalize`、`ojh eval-report` 是前台命令，只检查一次卡、从不阻塞（不满足时立刻列出每张卡的问题，以及可直接运行的 `--wait`、`--allow-shared` 命令）；`--wait` 才轮询，最长 `wait_timeout_s`。只有 tmux 里的 runner（含它自动调用的 finalize）按 scan 规则等卡。它们在 run 的第一张卡上复评：lock 允许共用时照用；不允许而卡上已有进程时拒绝，用户同意后可以对这一次加 `--allow-shared`。这条规则之前写的 lock 没有 `allow_shared` 键：runner、`ojh finalize` 和 `ojh eval-report` 都按当时的规则处理（只看显存，允许共用；scan 和 explicit 都一样，见 `runner.lock_allows_sharing`），所以旧 lock 照常启动、旧 run 照常 finalize。失败时逐卡给出原因，并列出卡上的进程（pid、用户、进程名、显存；来自 `--query-compute-apps` 和 `ps`，看不到的用户记作 `?`）；resolve 把其他空闲显存够的卡作为事实列在替代方案里。lock 记下 `machine.gpu.source: explicit` 和卡号，`feasibility.cards` 记下检查结果。runner 不扫描也不等卡：按 lock 里的卡号重新检查，配了 `lock_dir` 时同样加锁（被别人锁住就失败，`DONE` 的 `stage` 是 `acquire`），然后把这些卡作为预先分配的卡交给训练。`scan` 和 `preassigned` 不变。
+Every GPU listed in `--gpus` must: exist in nvidia-smi; not be excluded by `gpu_include`/`gpu_exclude`; have free memory ≥ max(resolve's per-GPU estimate, `min_free_mib`); have no compute process on it (at check time this run hasn't started yet, so any process seen is not its own). A GPU with processes on it is refused by default; only `ojh run --allow-shared` allows sharing, which is recorded in the lock as `machine.gpu.allow_shared` and followed by the runner when it acquires GPUs. `ojh finalize` and `ojh eval-report` run on their own are foreground commands: they check the GPUs once and never block (when the GPUs don't qualify they list each GPU's problem at once, along with `--wait` and `--allow-shared` commands that can be run directly); only `--wait` polls, for at most `wait_timeout_s`. Only the runner in tmux (including the finalize it calls itself) waits for GPUs, by the scan rules. They rescore on the run's first GPU: when the lock allows sharing, they use it as is; when it doesn't and the GPU already has processes, they refuse, and with the user's agreement `--allow-shared` can be added for that one invocation. Locks written before this rule have no `allow_shared` key: the runner, `ojh finalize` and `ojh eval-report` all apply the rule of the time to them (memory only, sharing allowed; the same for scan and explicit, see `runner.lock_allows_sharing`), so old locks still launch and old runs still finalize. On failure the reason is given per GPU, along with the processes on it (pid, user, process name, memory; from `--query-compute-apps` and `ps`, with a user that can't be seen recorded as `?`); resolve lists the other GPUs with enough free memory as facts among the alternatives. The lock records `machine.gpu.source: explicit` and the GPU ids, and `feasibility.cards` records the check results. The runner neither scans nor waits for GPUs: it rechecks the GPU ids in the lock, locks them too when `lock_dir` is configured (a GPU locked by someone else fails the run, with `DONE`'s `stage` as `acquire`), and then hands these GPUs to training as preassigned GPUs. `scan` and `preassigned` are unchanged.
 
-### 基座的默认配方
+### Default recipes of the base models
 
-`catalog/bases/<基座>.yaml` 的 `default_recipes`：键是卡数 `N`、范围 `A-B` 或 `A+`，值是相对 repo 根目录的配方路径。现有的：joey-1 1 卡 → `joey_full_1gpu`；elephant-1 2–8 卡 → `elephant_full_fsdp`；mammoth-1 2–8 卡 → `mammoth_lora_ddp`。其余基座没有合适的示例配方，不写。没有对应卡数的默认值时报错，列出该基座的默认值、所有示例配方和 `--recipe`。
+`default_recipes` in `catalog/bases/<base>.yaml`: the keys are a GPU count `N`, a range `A-B` or `A+`, and the values recipe paths relative to the repo root. The current ones: joey-1 1 GPU → `joey_full_1gpu`; elephant-1 2–8 GPUs → `elephant_full_fsdp`; mammoth-1 2–8 GPUs → `mammoth_lora_ddp`. The other base models have no suitable example recipe and get none. When there is no default for the GPU count, it fails and lists that base model's defaults, every example recipe and `--recipe`.
 
-### 机器配置可选
+### The machine config is optional
 
-按顺序取第一个：`--machine`；`$OJH_MACHINE`（指向的文件必须存在）；`~/.config/onejev-harness/machine.yaml`；推断的默认值：python = `<repo>/.venv/bin/python`，`out_root` = `$OJH_OUT_ROOT` 或 `~/ojh_runs`（转成绝对路径；不用当前目录，agent 常在 repo 里运行），`model_dir` = `$OJH_MODEL_DIR` 或 `~/.cache/onejev-harness/models`，登记表在 `out_root` 下，不加锁，`gpu_source: explicit`。`out_root` 或 `model_dir` 落在 repo 里时（任何来源）报 `ConfigError`；`.gitignore` 也忽略 `ojh_runs/`。`setup`、`fetch-base`、`prepare`、`resolve`、`run`、`table` 都按这个顺序取。lock 的 `machine` 记下实际用的全部设置和 `origin`（来源和文件路径）；已有的机器配置文件照常可用。
+The first one found, in this order: `--machine`; `$OJH_MACHINE` (the file it points to must exist); `~/.config/onejev-harness/machine.yaml`; inferred defaults: python = `<repo>/.venv/bin/python`, `out_root` = `$OJH_OUT_ROOT` or `~/ojh_runs` (made absolute; not the current directory, since agents often run inside the repo), `model_dir` = `$OJH_MODEL_DIR` or `~/.cache/onejev-harness/models`, the registry under `out_root`, no locks, `gpu_source: explicit`. An `out_root` or `model_dir` inside the repo (from any source) raises `ConfigError`; `.gitignore` also ignores `ojh_runs/`. `setup`, `fetch-base`, `prepare`, `resolve`, `run` and `table` all use this order. The lock's `machine` records every setting actually used and the `origin` (the source and the file path); existing machine config files keep working as before.
 
-### 适配器
+### Adapters
 
-`data.adapter` 可以是 `adapters/` 里的模块名，也可以是 `.py` 文件路径（相对实验配置文件）。参数：`data.adapter_args`（所有文件）、`data.train_adapter_args`（训练文件）、`data.eval.<集>.adapter_args`（该评测集的文件），后两者合并在前者之上，以 `adapt(path, **args)` 传入；这样一个带 split 列的文件可以同时作训练和评测来源。适配器给训练行设 `split: "train"`（配方用 `--split train`）。prepare 在 `prepared.json` 记下适配器文件的 sha256 和参数；resolve 发现适配器文件或参数在 prepare 之后改过就报错，把 sha256 和参数写进 lock，并把文件复制到 `<run>/adapter/`；finalize 和 eval-report 用这份副本读评测标签，副本缺失或 sha256 和 lock 不符时拒绝（finalize 记为失败，eval-report 报错）；`RUN_CARD.md` 和 `RESULT.md` 写明适配器和 sha256。确定性检查不变。
+`data.adapter` can be a module name in `adapters/` or the path of a `.py` file (relative to the experiment config file). Args: `data.adapter_args` (all files), `data.train_adapter_args` (the training file), `data.eval.<set>.adapter_args` (that eval set's file); the latter two are merged on top of the former and passed as `adapt(path, **args)`, so one file with a split column can be both the training and the eval source. The adapter gives training rows `split: "train"` (the recipes use `--split train`). prepare records the adapter file's sha256 and args in `prepared.json`; resolve fails when the adapter file or the args changed after prepare, writes the sha256 and args into the lock, and copies the file to `<run>/adapter/`; finalize and eval-report read the eval labels through this copy and refuse when it is missing or its sha256 doesn't match the lock (finalize records a failure, eval-report fails); `RUN_CARD.md` and `RESULT.md` state the adapter and its sha256. The deterministic checks are unchanged.
 
-### 实验配置模板
+### Experiment config template
 
-`examples/exp.template.yaml`：每个键都有注释（`data.train`、带 `train_labels`/`reference`/`adapter_args` 的评测集、`split_file`、`fields.label/group/consistency/text`、`subset`、`evaluator`、`seeds`、`merge`、`overrides`）。`base`、`gpus`、`recipe` 可以不写，由 `ojh run` 提供。
+`examples/exp.template.yaml`: every key is commented (`data.train`, eval sets with `train_labels`/`reference`/`adapter_args`, `split_file`, `fields.label/group/consistency/text`, `subset`, `evaluator`, `seeds`, `merge`, `overrides`). `base`, `gpus` and `recipe` can be left out; `ojh run` supplies them.
 
-### 结果页：`RESULT.md` 和 `result.json`
+### Result page: `RESULT.md` and `result.json`
 
-finalize 最后写进 run 目录（`result.json` 是机器可读的同一份内容）：
+finalize writes them into the run directory as its last step (`result.json` is the same content, machine-readable):
 
-- 数据：各部分行数（train、select 及各评测集、report）、训练和参照标签版本、sha256、适配器；
-- 基座、配方（lock 记下配方路径和 sha256）、卡和训练墙钟时间、GPU 时间；
-- 训练曲线（每次评测的 select NLL），选中的 step、checkpoint 和 sha256、复评 NLL；
-- select 合并集上的指标表，以及每个评测集 select 部分的同样的表：模型、每个基线、全选正类、oracle 的 AUC、组内 AUC、各预算下的承接率（带 95% bootstrap 置信区间）和各自最佳阈值下的 Jaccard；
-- 锁定的阈值：合并集和各评测集上的承接率、Jaccard、不一致率；
-- 门的结论和逐项理由（模型对最好基线的比较）；失败项、警告（被去掉的 id、未见过的组、select 太少、按题 bootstrap、读了 test、override、门关闭、推断的机器配置）；
-- 下一步命令：`ojh note`、`ojh eval-report --allow-report`、`ojh cleanup`、`ojh cleanup --confirm`，读 report 和删除的两条标明要用户批准。
+- data: the row counts of each part (train, select and each eval set, report), the training and reference label versions, sha256, the adapter;
+- the base model, the recipe (the lock records the recipe path and sha256), the GPUs and the training wall time, GPU time;
+- the training curve (the select NLL at each evaluation), the selected step, checkpoint and sha256, the rescored NLL;
+- the metric table on the pooled select set, and the same table for the select part of each eval set: for the model, each baseline, all-positive and oracle, the AUC, within-group AUC, share at each budget (with 95% bootstrap confidence intervals) and the Jaccard at each one's own best threshold;
+- the locked thresholds: share, Jaccard and inconsistency rate on the pooled set and on each eval set;
+- the gate verdict and the reason for each item (the model compared with the best baseline); failures, warnings (dropped ids, unseen groups, too few select rows, bootstrap by question, test read, overrides, gate off, inferred machine config);
+- next commands: `ojh note`, `ojh eval-report --allow-report`, `ojh cleanup`, `ojh cleanup --confirm`, with the two that read report and delete marked as needing user approval.
 
-`ojh status <RUN>` 在 `RESULT.md` 存在时打印它的路径。
+`ojh status <RUN>` prints the path of `RESULT.md` once it exists.
 
-### Bootstrap 置信区间
+### Bootstrap confidence intervals
 
-评测器对 AUC、组内 AUC 和各预算下的承接率给出 95% 置信区间（2.5 和 97.5 百分位）：每次重抽先有放回地抽与组数相同个组，再在每个抽到的组里有放回地抽与组大小相同条题；同一组被抽到两次算两个簇（组内 AUC 不跨簇配对）。同一评测集的所有方法用同一组重抽，区间可以成对比较。默认 1000 次、种子 20261115，`evaluator.bootstrap_reps`、`evaluator.bootstrap_seed` 可改，0 关闭。某次重抽里指标无定义（只有一类）时跳过，按指标记下跳过的次数（`ci95_skipped`），结果页写在区间后面。没有分组字段时按题重抽，并在结果里写明。计算用向量化实现，测试核对它与第 10 节移植的 v1 函数一致。
+The evaluator gives 95% confidence intervals (the 2.5 and 97.5 percentiles) for AUC, within-group AUC and the share at each budget: each replicate first draws, with replacement, as many groups as there are, then within each drawn group, with replacement, as many questions as the group has; a group drawn twice counts as two clusters (within-group AUC doesn't pair across clusters). All methods on one eval set use the same replicates, so their intervals can be compared pairwise. By default 1000 replicates with seed 20261115, changeable with `evaluator.bootstrap_reps` and `evaluator.bootstrap_seed`; 0 turns it off. A replicate in which a metric is undefined (only one class) is skipped, and the skips are counted per metric (`ci95_skipped`) and shown after the interval on the result page. Without a group field, questions are resampled individually, and the result says so. The computation is vectorized, and tests check it against the v1 functions ported in section 10.
 
-### 基线插件
+### Baseline plugins
 
-`harness/baselines` 里有一个小注册表：`Baseline(name, needs, fit, description)`，`needs` 是需要的字段（`text`、`group`），缺了就跳过；`fit(训练样例)` 返回带 `predict(样例) -> [0,1] 概率` 的对象。内置 `tfidf`、`group_prior` 和 `length`（对 log(1+字符长度) 做逻辑回归，软目标同 TF-IDF）；`register()` 可以加。门对每个评测集比较模型和可用基线中最好的一个（每项指标分别取最好），并记下是哪个；没有任何基线的集照旧判不通过。插件评测器的默认基线也用这个注册表。
+`harness/baselines` has a small registry: `Baseline(name, needs, fit, description)`, where `needs` are the fields required (`text`, `group`), and a baseline missing them is skipped; `fit(training examples)` returns an object with `predict(example) -> probability in [0,1]`. Built in: `tfidf`, `group_prior` and `length` (a logistic regression on log(1 + character length), soft targets as in TF-IDF); `register()` adds more. The gate compares the model on each eval set with the best available baseline (the best taken separately for each metric) and records which one that was; a set with no baseline at all still fails. The default baselines of plugin evaluators use this registry too.

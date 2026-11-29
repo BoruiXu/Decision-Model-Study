@@ -172,9 +172,9 @@ def _get(rec: dict, *keys):
 
 COLUMNS = (("run", ("run_id",)), ("exp", ("exp",)), ("seed", ("seed",)), ("base", ("base",)), ("mode", ("mode",)),
            ("step", ("selected_step",)), ("AUC", ("metrics", "auc")),
-           ("组内 AUC", ("metrics", "within_group_auc")), ("TF-IDF AUC", ("baselines", "tfidf", "auc")),
-           ("门", ("gate", "passed")), ("GPU h", ("gpu_hours",)), ("状态", ("status",)),
-           ("结论", ("conclusion",)))
+           ("within-group AUC", ("metrics", "within_group_auc")), ("TF-IDF AUC", ("baselines", "tfidf", "auc")),
+           ("gate", ("gate", "passed")), ("GPU h", ("gpu_hours",)), ("status", ("status",)),
+           ("conclusion", ("conclusion",)))
 
 
 def table(path, include_incomplete: bool = False) -> str:

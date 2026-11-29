@@ -1,65 +1,65 @@
-# OneJev 行格式和常见数据格式的例子
+# OneJev row format and examples of common data formats
 
-## OneJev 行
+## OneJev rows
 
-| 字段 | 内容 |
+| Field | Contents |
 |---|---|
-| `id` | 唯一字符串；train 与各评测集之间、评测集之间都不能重复 |
-| `state` | `{"messages": [{"role": ..., "content": ...}, ...]}`，模型输入；不能为空 |
+| `id` | A unique string; must not repeat between train and the eval sets, nor between eval sets |
+| `state` | `{"messages": [{"role": ..., "content": ...}, ...]}`, the model input; must not be empty |
 | `question` | `{"type": ..., "instructions": ..., "criteria": ...}` |
-| `target` | `{标签: 概率}`，键必须是该题型的标签，值在 [0, 1]，总和为 1 |
-| `meta` | 自由字典；`fields.group`、`fields.consistency`、`subset.where` 引用这里的字段（如 `meta.category`） |
-| `split` | 训练行 `"train"`，评测行 `"val"`；以 `test` 开头的行没有 `--allow-test` 一律拒绝 |
+| `target` | `{label: probability}`; the keys must be labels of the question type, the values in [0, 1], summing to 1 |
+| `meta` | A free dict; `fields.group`, `fields.consistency` and `subset.where` refer to fields here (e.g. `meta.category`) |
+| `split` | `"train"` for training rows, `"val"` for eval rows; rows starting with `test` are always refused without `--allow-test` |
 
-题型、`criteria` 和合法标签（以 OneJev `qev/schema.py`、`qev/prompt.py` 为准，prepare 按此校验）：
+Question types, `criteria` and valid labels (as OneJev's `qev/schema.py` and `qev/prompt.py` define them; prepare validates against them):
 
-| `question.type` | `question.criteria` | `target` 的键（标签） |
+| `question.type` | `question.criteria` | Keys of `target` (labels) |
 |---|---|---|
-| `noul`（是/否） | 可省略；写的话是 `{"true": 答“是”的说明, "false": 答“否”的说明}`，只能用 `true`/`false` 这两个键 | 固定是 `yes`、`no` |
-| `choice` | `{标签: 说明, ...}`（1–255 个） | `criteria` 的键 |
-| `score` | `[第 0 档说明, 第 1 档说明, ...]`（1–10 档） | `"0"`、`"1"`…，个数等于列表长度 |
+| `noul` (yes/no) | Optional; when written, `{"true": what a "yes" answer means, "false": what a "no" answer means}`, with only the two keys `true`/`false` | Always `yes`, `no` |
+| `choice` | `{label: description, ...}` (1–255 of them) | The keys of `criteria` |
+| `score` | `[description of level 0, description of level 1, ...]` (1–10 levels) | `"0"`, `"1"`…, as many as the list is long |
 
-noul 最容易写错：`criteria` 用 `true`/`false`，`target` 用 `yes`/`no`，两者不一样。`criteria` 写成 `{"yes": ..., "no": ...}` 时 OneJev 不报错但会忽略这两段说明、改用默认文字，所以 prepare 直接报错。例：
+noul is the easiest to get wrong: `criteria` uses `true`/`false` and `target` uses `yes`/`no`; the two differ. When `criteria` is written as `{"yes": ..., "no": ...}`, OneJev raises no error but ignores these two descriptions and uses its default text instead, so prepare fails outright. Example:
 
 ```json
-{"type": "noul", "instructions": "两个回答的最终结论一致吗？",
- "criteria": {"true": "结论一致", "false": "结论不一致"}}
+{"type": "noul", "instructions": "Do the two answers reach the same final conclusion?",
+ "criteria": {"true": "The conclusions agree", "false": "The conclusions differ"}}
 ```
-配 `"target": {"yes": 0.8, "no": 0.2}`。`fields.label` 写正类的键，二分类就是 `target.yes`。
+with `"target": {"yes": 0.8, "no": 0.2}`. `fields.label` names the key of the positive class, which for binary is `target.yes`.
 
-下面各例只写 `adapt` 的主体；`Q` 是用户确认过的 `question` 字典，`POS` 是用户确认的正类取值，`SPLIT` 来自 `adapter_args`（训练文件 `{split: train}`，评测集 `{split: val}`，见例 6）。
+The examples below show only the body of `adapt`; `Q` is the `question` dict the user confirmed, `POS` the positive-class value the user confirmed, and `SPLIT` comes from `adapter_args` (`{split: train}` for the training file, `{split: val}` for an eval set, see example 6).
 
-## 1. 已是 OneJev 行
+## 1. Already OneJev rows
 
-`data.adapter: onejev_rows`，不写代码。只核对 `question` 文本是用户要的、`fields.label` 指向正类。
+`data.adapter: onejev_rows`, no code. Only check that the `question` text is what the user wants and that `fields.label` points to the positive class.
 
-## 2. 对话 + 标签（jsonl）
+## 2. Conversation + label (jsonl)
 
 ```python
 for i, line in enumerate(open(path, encoding="utf-8")):
     r = json.loads(line)
     if r.get("label") is None:
-        continue                                   # 缺标签：跳过，计数告诉用户
+        continue                                   # missing label: skip it, tell the user the count
     yes = 1.0 if r["label"] == POS else 0.0
     yield {"id": r.get("id") or f"{path.name}:{i}", "state": {"messages": r["messages"]},
            "question": Q, "target": {"yes": yes, "no": 1.0 - yes},
            "meta": {"category": r.get("category")}, "split": SPLIT}
 ```
 
-## 3. 文本 + 标签（csv）
+## 3. Text + label (csv)
 
 ```python
 for i, r in enumerate(csv.DictReader(open(path, encoding="utf-8", newline=""))):
-    yes = 1.0 if r["label"] == POS else 0.0          # csv 里都是字符串，POS 也写成字符串
+    yes = 1.0 if r["label"] == POS else 0.0          # everything in a csv is a string, so POS is a string too
     yield {"id": f"{path.name}:{i}", "state": {"messages": [{"role": "user", "content": r["prompt"]}]},
            "question": Q, "target": {"yes": yes, "no": 1.0 - yes},
            "meta": {"source": r["source"]}, "split": SPLIT}
 ```
-`exp.yaml`：`fields.group: meta.source`。
+`exp.yaml`: `fields.group: meta.source`.
 
-## 4. 软标签 + 一致比例
+## 4. Soft label + consistency
 
-标签 `p_agree` 在 [0,1]，本身就是一致比例：
+The label `p_agree` is in [0,1] and is itself the consistent fraction:
 
 ```python
 p = float(r["p_agree"])
@@ -67,58 +67,58 @@ row["target"] = {"yes": p, "no": 1.0 - p}
 row["meta"]["f"] = p                               # fields.consistency: meta.f
 ```
 
-硬标签另有比例字段时：`target` 用硬标签，`meta["f"] = float(r["agree_rate"])`。
+With hard labels and a separate fraction field: `target` uses the hard label, `meta["f"] = float(r["agree_rate"])`.
 
-## 5. 单文件带 split 列
+## 5. Single file with a split column
 
-同一个文件既作训练又作评测，用 `adapter_args` 告诉适配器取哪一部分：
+One file serves both training and evaluation; `adapter_args` tells the adapter which part to take:
 
 ```yaml
 data:
   adapter: ./adapter.py
-  train: <数据>/data.csv
+  train: <data>/data.csv
   train_adapter_args: {split: train}
   eval:
-    val: {train_labels: <数据>/data.csv, adapter_args: {split: val}}
+    val: {train_labels: <data>/data.csv, adapter_args: {split: val}}
 ```
 ```python
 def adapt(path, split):
     for i, r in enumerate(csv.DictReader(open(path, encoding="utf-8", newline=""))):
-        if r["split"] != split:                    # test 行在这里被跳过，不看内容
+        if r["split"] != split:                    # test rows are skipped here, their contents unseen
             continue
-        ...  # 同例 3；"split": "train" if split == "train" else "val"；id 用数据里的 id，没有就 f"{path.name}:{i}"
+        ...  # as in example 3; "split": "train" if split == "train" else "val"; the id is the data's id, or f"{path.name}:{i}" when there is none
 ```
 
-## 6. 多个文件按名字
+## 6. Several files by name
 
-`train.jsonl`、`dev.jsonl`、`test.jsonl`：
+`train.jsonl`, `dev.jsonl`, `test.jsonl`:
 
 ```yaml
 data:
-  train: <数据>/train.jsonl
+  train: <data>/train.jsonl
   eval:
-    dev: {train_labels: <数据>/dev.jsonl}
-  # test.jsonl 不写；只有用户批准 --allow-test 才另行处理
+    dev: {train_labels: <data>/dev.jsonl}
+  # test.jsonl is not listed; it is handled separately only if the user approves --allow-test
 ```
-再加 `train_adapter_args: {split: train}` 和 `dev` 的 `adapter_args: {split: val}`，适配器把它写进行的 `split` 字段。
+Then add `train_adapter_args: {split: train}` and `adapter_args: {split: val}` for `dev`; the adapter writes it into the row's `split` field.
 
-## 7. 没有验证集（holdout）
+## 7. No validation set (holdout)
 
 ```bash
-ojh make-split --mode holdout --out <工作区>/holdout --group source --frac 0.2 <数据>/data.csv
-# 写出 <工作区>/holdout/{train.jsonl, val.jsonl, manifest.json}
+ojh make-split --mode holdout --out <workspace>/holdout --group source --frac 0.2 <data>/data.csv
+# writes <workspace>/holdout/{train.jsonl, val.jsonl, manifest.json}
 ```
 ```yaml
 data:
   adapter: ./adapter.py
-  train: holdout/train.jsonl                       # 相对 exp.yaml
+  train: holdout/train.jsonl                       # relative to exp.yaml
   train_adapter_args: {split: train}
   eval:
     val: {train_labels: holdout/val.jsonl, adapter_args: {split: val}}
 ```
-两个文件都是 jsonl，适配器用 `json.loads` 读，`split` 参数只用来写行的 `split` 字段。源文件是 csv 时单元格是文本：`label` 是字符串 `"1"`，`score` 是 `"1.50"`。比较字符串或显式转换，不要和整数比：
+Both files are jsonl; the adapter reads them with `json.loads`, and the `split` arg is used only to write the row's `split` field. When the source file is csv, the cells stay text: `label` is the string `"1"`, `score` is `"1.50"`. Compare strings or convert explicitly; don't compare with integers:
 
 ```python
-y = float(r["label"])            # 或 y = 1.0 if r["label"] == "1" else 0.0；r["label"] == 1 永远为 False
+y = float(r["label"])            # or y = 1.0 if r["label"] == "1" else 0.0; r["label"] == 1 is always False
 ```
-原始行有 `id` 就原样用；没有就派生（如 `f"{path.stem}:{i}"`，两个文件名不同，不会重复）。
+When the raw row has an `id`, use it as it is; when it doesn't, derive one (e.g. `f"{path.stem}:{i}"`; the two file names differ, so the ids can't collide).

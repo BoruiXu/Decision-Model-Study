@@ -132,7 +132,7 @@ def _f(v) -> str:
     if v is None:
         return "-"
     if isinstance(v, bool):
-        return "是" if v else "否"
+        return "yes" if v else "no"
     if isinstance(v, float):
         return f"{v:.4f}"
     if isinstance(v, dict):
@@ -148,7 +148,7 @@ def _metric_table(entry: dict) -> list[str]:
     methods = [k for k, v in entry.items() if isinstance(v, dict)]
     methods.sort(key=lambda k: k != "router")
     cols = list(dict.fromkeys(c for m in methods for c in entry[m] if not isinstance(entry[m][c], dict)))
-    out = ["| 方法 | " + " | ".join(cols) + " |", "|---|" + "---|" * len(cols)]
+    out = ["| method | " + " | ".join(cols) + " |", "|---|" + "---|" * len(cols)]
     out += [f"| {m} | " + " | ".join(_f(entry[m].get(c)) for c in cols) + " |" for m in methods]
     return out
 
@@ -159,12 +159,12 @@ def _set_order(sets: dict) -> list[str]:
 
 def _gate_text(gate: dict | None) -> str:
     if not gate:
-        return "未评测"
+        return "not evaluated"
     passed = gate.get("passed")
-    verdicts = {True: "通过", False: "未通过", None: "未定义"}
-    head = "关闭（只报告）" if not gate.get("enabled") else verdicts.get(passed, _f(passed))
+    verdicts = {True: "passed", False: "failed", None: "undefined"}
+    head = "off (report only)" if not gate.get("enabled") else verdicts.get(passed, _f(passed))
     detail = "; ".join(f"{k}: {_f(v)}" for k, v in gate.items() if isinstance(v, dict))
-    return head + (f"（{detail}）" if detail else "")
+    return head + (f" ({detail})" if detail else "")
 
 
 DROPPED_SHOWN = 20
@@ -176,16 +176,16 @@ def _dropped_lines(dropped: dict) -> list[str]:
 
     def add(label, ids):
         shown = ", ".join(map(str, ids[:DROPPED_SHOWN])) + (" …" if len(ids) > DROPPED_SHOWN else "")
-        out.append(f"- {label}：{len(ids)}" + (f"（{shown}）" if ids else ""))
+        out.append(f"- {label}: {len(ids)}" + (f" ({shown})" if ids else ""))
     for key, ids in (dropped.get("eval_parts") or {}).items():
         add(key, ids)
     for seed, per_set in (dropped.get("evaluate") or {}).items():
         for key, ids in per_set.items():
             if key == TRAIN_DROPPED:
-                add(f"基线训练行缺标签或分组（seed {seed}）", ids)
+                add(f"baseline training rows missing a label or group (seed {seed})", ids)
             else:
-                add(f"评测时缺标签（seed {seed}）· {key}", ids)
-    return out + ["- 完整列表见 dropped.json"]
+                add(f"missing labels at evaluation (seed {seed}) · {key}", ids)
+    return out + ["- full lists in dropped.json"]
 
 
 def write_run_card(run_dir: Path, lock: dict, *, status: str, failures: list[str], comparison: dict,
@@ -194,21 +194,22 @@ def write_run_card(run_dir: Path, lock: dict, *, status: str, failures: list[str
     base, data = lock["base"], lock["data"]
     seeds = ", ".join(str(s) for s in lock["seeds"])
     ev = lock["evaluator"]
-    lines = [f"# 运行卡片：{lock['experiment']} / {lock['run_id']}", "", "## 概要",
-             f"- 实验：{lock['experiment']}；run id：`{lock['run_id']}`；seed：{seeds}",
-             f"- 基座：{base['name']}（revision `{base.get('revision')}`）；训练方式：{lock['mode']}"
-             f"（{lock.get('parallel')}，{lock['n_gpus']} 卡）",
-             f"- 数据：train.jsonl sha256 `{data['sha256']['train.jsonl']}`；"
-             f"源文件 sha256 `{data['source_sha256']}`",
-             f"- 适配器：{data.get('adapter')}（sha256 `{data.get('adapter_sha256')}`）"
-             + (f"；参数 train {data.get('train_adapter_args') or {}}，全局 {data.get('adapter_args') or {}}"
+    lines = [f"# Run card: {lock['experiment']} / {lock['run_id']}", "", "## Summary",
+             f"- experiment: {lock['experiment']}; run id: `{lock['run_id']}`; seeds: {seeds}",
+             f"- base model: {base['name']} (revision `{base.get('revision')}`); training mode: {lock['mode']}"
+             f" ({lock.get('parallel')}, {lock['n_gpus']} GPU{'' if lock['n_gpus'] == 1 else 's'})",
+             f"- data: train.jsonl sha256 `{data['sha256']['train.jsonl']}`; "
+             f"source file sha256 `{data['source_sha256']}`",
+             f"- adapter: {data.get('adapter')} (sha256 `{data.get('adapter_sha256')}`)"
+             + (f"; args train {data.get('train_adapter_args') or {}}, global {data.get('adapter_args') or {}}"
                 if data.get("adapter_args") or data.get("train_adapter_args") else ""),
-             f"- 标签版本：训练 {versions['train']}；参照 {versions['reference']}",
-             "- test 部分：" + ("已读（prepare --allow-test，须经用户批准）" if lock.get("allow_test") else "未读"),
-             f"- 评测器：{ev['type']}{'（' + ev['path'] + '）' if ev.get('path') else ''}",
-             f"- GPU 时间：{timing.get('gpu_hours', 0):.2f} h",
-             f"- 状态：**{status}**", "", "## 选中的 checkpoint",
-             "| seed | step | 目录 | 训练时 NLL | 复评 NLL | 差 | 合并后最大概率差 | sha256 |",
+             f"- label version: train {versions['train']}; reference {versions['reference']}",
+             "- test part: " + ("read (prepare --allow-test, needs user approval)" if lock.get("allow_test")
+                                else "not read"),
+             f"- evaluator: {ev['type']}{' (' + ev['path'] + ')' if ev.get('path') else ''}",
+             f"- GPU time: {timing.get('gpu_hours', 0):.2f} h",
+             f"- status: **{status}**", "", "## Selected checkpoint",
+             "| seed | step | dir | training NLL | rescored NLL | diff | max prob diff after merge | sha256 |",
              "|---|---|---|---|---|---|---|---|"]
     for key, c in comparison.items():
         r, m = c.get("rescore") or {}, c.get("merge") or {}
@@ -216,41 +217,43 @@ def write_run_card(run_dir: Path, lock: dict, *, status: str, failures: list[str
         lines.append(f"| {key} | {_f(c.get('selected_step'))} | {_f(c.get('checkpoint'))} "
                      f"| {_f(r.get('train_nll'))} | {_f(r.get('rescored_nll'))} | {_e(r.get('abs_diff'))} "
                      f"| {_e(m.get('max_prob_diff'))} | `{sha}` |")
-    lines += ["", "## 对照表"]
+    lines += ["", "## Comparison"]
     for key, c in comparison.items():
         sets = c.get("sets") or {}
         if not sets:
-            lines += [f"- seed {key}：未评测"]
+            lines += [f"- seed {key}: not evaluated"]
         for name in _set_order(sets):
-            lines += ["", f"### seed {key} · {name}（{sets[name].get('questions', '-')} 题）", ""]
+            lines += ["", f"### seed {key} · {name} ({sets[name].get('questions', '-')} questions)", ""]
             lines += _metric_table(sets[name])
-    lines += ["", "## 阈值（select 合并集上锁定）"]
+    lines += ["", "## Thresholds (locked on the pooled select set)"]
     for key, thr in thresholds.items():
         if not thr:
-            lines.append(f"- seed {key}：无")
+            lines.append(f"- seed {key}: none")
             continue
         for name, t in thr.items():
             if not isinstance(t, dict):
-                lines.append(f"- seed {key} · **{name}**：{_f(t)}")
+                lines.append(f"- seed {key} · **{name}**: {_f(t)}")
                 continue
             own = ", ".join(f"{k} {_f(v)}" for k, v in t.items() if k != "per_set")
             per = "; ".join(f"{s}: {_f(v)}" for s, v in (t.get("per_set") or {}).items())
-            lines.append(f"- seed {key} · **{name}**：{own}" + (f"；分集 {per}" if per else ""))
-    lines += ["", "## 被去掉的 id（参照连接、未分配、评测时缺标签）"] + _dropped_lines(dropped)
-    lines += ["", "## 门"]
+            lines.append(f"- seed {key} · **{name}**: {own}" + (f"; per set {per}" if per else ""))
+    lines += ["", "## Dropped ids (reference join, unassigned, missing labels at evaluation)"] + _dropped_lines(dropped)
+    lines += ["", "## Gate"]
     if ev["type"] == "binary_decision":
-        lines.append("- 规则：每个评测集上，路由器的 AUC（有分组时还有组内 AUC）都要高于可用基线中最好的一个"
-                     "（tfidf、group_prior、length 及注册的其他基线）；"
-                     "某个集没有任何对照基线，或它的 select 行全部被去掉时，门不通过（没有可比的对象不能算通过）")
-    lines += [f"- seed {k}：{_gate_text(c.get('gate'))}" for k, c in comparison.items()]
+        lines.append("- rule: on every eval set, the router's AUC (and its within-group AUC when there are groups) "
+                     "must beat the best available baseline (tfidf, group_prior, length and any other registered "
+                     "baseline); a set with no baseline to compare against, or whose select rows were all dropped, "
+                     "fails the gate (nothing to compare against is not a pass)")
+    lines += [f"- seed {k}: {_gate_text(c.get('gate'))}" for k, c in comparison.items()]
     lines += ["", "## overrides"]
     ov = lock.get("overrides") or {}
-    lines += [f"- {k} = {_f(v.get('value'))}（原因：{v.get('reason')}）" for k, v in ov.items()] or ["- 无"]
-    lines += ["", "## 删除候选（需 `ojh cleanup --confirm`）"]
+    lines += [f"- {k} = {_f(v.get('value'))} (reason: {v.get('reason')})" for k, v in ov.items()] or ["- none"]
+    lines += ["", "## Deletion candidates (need `ojh cleanup --confirm`)"]
     if status == "failed":
-        lines.append("- 无：run 失败时不列出任何删除候选；修好后重新 finalize 成功才会列出")
+        lines.append("- none: a failed run lists no deletion candidates; they are listed only once a re-finalize "
+                     "succeeds after the fix")
     else:
-        lines += [f"- {rel(c['path'], run_dir)}（{c['kind']}，{c['bytes'] / 2**30:.2f} GiB）"
-                  for c in candidates["candidates"]] or ["- 无"]
-    lines += ["", "## 状态", f"- **{status}**"] + [f"- {f}" for f in failures]
+        lines += [f"- {rel(c['path'], run_dir)} ({c['kind']}, {c['bytes'] / 2**30:.2f} GiB)"
+                  for c in candidates["candidates"]] or ["- none"]
+    lines += ["", "## Status", f"- **{status}**"] + [f"- {f}" for f in failures]
     (run_dir / "RUN_CARD.md").write_text("\n".join(lines) + "\n")

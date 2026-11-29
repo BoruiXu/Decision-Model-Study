@@ -26,7 +26,7 @@ from harness.catalog import ROOT
 
 GPU_PACKAGES = ("transformers", "flash-linear-attention", "peft")
 LOW_SPACE_GIB = {"runs (out_root)": 20, "base weights (model_dir)": 20}  # others: 5 GiB
-SETUP = "run `bash setup.sh` (see README 环境配置)"
+SETUP = "run `bash setup.sh` (see README, Environment setup)"
 
 
 @dataclass
@@ -296,7 +296,7 @@ def run_checks(p: Probes, *, network: bool = True, timeout: float = 5.0) -> list
         except Exception as e:
             add("hf hub", "warn", f"{endpoint} not reachable within {timeout:g} s: {type(e).__name__}: {e}",
                 "needed for setup and fetch-base only; offline, copy the weights into model_dir and set "
-                "HF_HUB_OFFLINE=1 (README 环境配置)")
+                "HF_HUB_OFFLINE=1 (README, Environment setup)")
     return out
 
 

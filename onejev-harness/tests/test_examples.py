@@ -154,8 +154,8 @@ def test_env_file_is_kept_on_the_big_disk_not_in_home():
 
 def test_readme_disk_needs_explain_the_cache_venv_split():
     text = (ROOT / "README.md").read_text()
-    row = next(line for line in text.splitlines() if line.startswith("| 磁盘 |"))
-    assert "硬链接" in row and "11 GB" in row and "95 MB" in row and "5.2 GB" in row
+    row = next(line for line in text.splitlines() if line.startswith("| Disk |"))
+    assert "hard link" in row and "11 GB" in row and "95 MB" in row and "5.2 GB" in row
 
 
 def test_remote_use_recommends_one_ssh_connection():
@@ -167,7 +167,7 @@ def test_remote_use_recommends_one_ssh_connection():
 def test_skill_switches_to_lora_with_a_recipe_not_a_mode_override():
     text = (ROOT / "skills" / "training-with-onejev" / "SKILL.md").read_text()
     assert "`mode` override" not in text  # a mode override breaks recipes such as elephant's (fsdp: true)
-    lora_lines = [line for line in text.splitlines() if "LoRA" in line and ("同意" in line or "提议" in line)]
+    lora_lines = [line for line in text.splitlines() if "LoRA" in line and ("agree" in line or "propose" in line)]
     assert lora_lines and all("--recipe" in line for line in lora_lines), lora_lines
 
 
@@ -182,7 +182,7 @@ def test_env_file_is_sourced_by_its_literal_path():
         assert not re.search(r"source \"?\$OJH_HOME", text), p
         assert re.search(r"source /big/disk/ojh/ojh-env\.sh", text), p
     assert "sets OJH_HOME" in (EXAMPLES / "env.example.sh").read_text()
-    assert "本身设置 `OJH_HOME`" in (ROOT / "README.md").read_text()
+    assert "itself sets `OJH_HOME`" in (ROOT / "README.md").read_text()
 
 
 def test_ssh_examples_source_the_env_file():
@@ -193,7 +193,7 @@ def test_ssh_examples_source_the_env_file():
 
 def test_design_switches_to_lora_with_a_recipe():
     text = (ROOT / "docs" / "design.md").read_text()
-    lora = [line for line in text.splitlines() if "LoRA" in line and ("切换" in line or "提议" in line)]
+    lora = [line for line in text.splitlines() if "LoRA" in line and ("switch" in line or "propose" in line)]
     assert lora and not any("override" in line and "--recipe" not in line for line in lora), lora
 
 

@@ -1,6 +1,6 @@
-# 评测插件
+# Evaluator plugins
 
-二分类以外的任务（例如多选一、多档位），由使用方写一个 Python 文件作为评测插件，在实验配置里这样指定：
+For tasks other than binary decisions (e.g. one-of-many choice, multi-level scores), the user writes a Python file as an evaluator plugin and names it in the experiment config like this:
 
 ```yaml
 evaluator:
@@ -8,26 +8,26 @@ evaluator:
   path: <PLUGIN>/my_task.py
 ```
 
-repo 只提供接口，不提供具体任务的插件。插件里每个钩子都是可选的，不提供时用默认行为。
+The repo provides only the interface, no plugins for particular tasks. Every hook in a plugin is optional; a hook not provided falls back to the default behavior.
 
-## 钩子
+## Hooks
 
-| 钩子 | 作用 | 不提供时 |
+| Hook | Purpose | When not provided |
 |---|---|---|
-| `validate(rows) -> list[str] \| None` | 任务特有的数据检查；返回非空的错误列表会让 run 失败 | 不检查 |
-| `select_rule(events) -> int` | 选模规则：从训练日志里的 `harness_eval` 事件中返回要选的 step | NLL 最低 |
-| `calibrate(preds, rows) -> dict` | 决策阈值，返回的字典写进记录 | 不定阈值 |
-| `baselines(train_rows, eval_rows) -> dict` | 对照组，返回 `{名字: 指标字典}` | 只有 TF-IDF 和分组先验 |
-| `acceptance(preds, rows) -> dict` | 路由器的指标，可带 `"gate"`（`{"passed": bool, ...}`，也可以直接是 bool） | 只报 NLL、准确率、ECE |
+| `validate(rows) -> list[str] \| None` | Task-specific data checks; returning a non-empty list of errors fails the run | No check |
+| `select_rule(events) -> int` | Checkpoint selection rule: returns the step to select from the `harness_eval` events in the training log | Lowest NLL |
+| `calibrate(preds, rows) -> dict` | Decision thresholds; the returned dict is written to the record | No thresholds |
+| `baselines(train_rows, eval_rows) -> dict` | Baselines, returned as `{name: metrics dict}` | Only TF-IDF and group prior |
+| `acceptance(preds, rows) -> dict` | The router's metrics, optionally with `"gate"` (`{"passed": bool, ...}`, or a bool directly) | Only NLL, accuracy, ECE |
 
-- `preds` 是 `{行 id: {"id", "labels", "probs", "target"}}`，即复评后的逐题记录。
-- `acceptance` 和 `baselines` 会在 select 合并集上、以及每个评测集的 select 部分上各调用一次。
-- 门是否生效仍由实验配置的 `evaluator.gate` 决定；所有给出了 `gate` 的集合都通过，run 才算通过。
+- `preds` is `{row id: {"id", "labels", "probs", "target"}}`, the per-question records after rescoring.
+- `acceptance` and `baselines` are called once on the pooled select set and once on the select part of each eval set.
+- Whether the gate applies is still decided by `evaluator.gate` in the experiment config; the run passes only when every set that returns a `gate` passes.
 
-## 最小示例
+## Minimal example
 
 ```python
-"""my_task.py：只检查数据，其余用默认。"""
+"""my_task.py: checks the data only; everything else uses the defaults."""
 
 
 def validate(rows):
@@ -39,7 +39,7 @@ def validate(rows):
 
 
 def acceptance(preds, rows):
-    # 例：top-1 准确率，并要求不低于 0.5 才算过门
+    # e.g. top-1 accuracy, and the gate passes only at 0.5 or higher
     ok = 0
     for r in rows:
         p = preds[r["id"]]

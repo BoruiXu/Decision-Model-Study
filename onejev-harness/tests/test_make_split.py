@@ -231,8 +231,8 @@ def test_docs_say_holdout_cells_are_text():
     design = (root / "docs" / "design.md").read_text()
     assert "JSON value" not in MAKE_SPLIT_HELP and "cells stay text" in MAKE_SPLIT_HELP
     for text in (skill, formats, design):
-        assert "JSON 值" not in text and "数字 `1`" not in text
-    assert "单元格是文本" in skill and "单元格是文本" in formats and "单元格是文本" in design
+        assert "JSON value" not in text and "number `1`" not in text
+    assert "cells stay text" in skill and "cells stay text" in formats and "cells stay text" in design
     assert 'r["label"] == "1"' in formats or 'float(r["label"])' in formats
-    selftest = skill.split("## 自测", 1)[1].split("\n## ", 1)[0]
-    assert "ojh inspect" in selftest and "target.yes" in selftest and "全是 0" in selftest
+    selftest = skill.split("## Self-test", 1)[1].split("\n## ", 1)[0]
+    assert "ojh inspect" in selftest and "target.yes" in selftest and "all 0" in selftest

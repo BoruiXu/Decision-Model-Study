@@ -76,9 +76,9 @@ def test_status_reads_event_with_separator(tmp_path):
 
 def test_onejev_rows_adapter_keeps_separators(tmp_path):
     from adapters import onejev_rows
-    path = write_raw(tmp_path / "rows.jsonl", [row("a", "汉字" + SEP), row("b")])
+    path = write_raw(tmp_path / "rows.jsonl", [row("a", "café" + SEP), row("b")])
     got = list(onejev_rows.adapt(Path(path)))
-    assert [r["id"] for r in got] == ["a", "b"] and got[0]["state"]["messages"][0]["content"] == "汉字" + SEP
+    assert [r["id"] for r in got] == ["a", "b"] and got[0]["state"]["messages"][0]["content"] == "café" + SEP
 
 
 V1 = os.environ.get("HARNESS_V1_DIR")

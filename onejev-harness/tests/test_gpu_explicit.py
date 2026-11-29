@@ -350,7 +350,7 @@ def test_runner_treats_an_explicit_lock_from_before_allow_shared_as_shareable(tm
                finalize=lambda rd: None, killpg=lambda *a: None) == 0
     assert seen["allow_shared"] is True
     design = (Path(__file__).resolve().parents[1] / "docs" / "design.md").read_text()
-    assert "runner、`ojh finalize` 和 `ojh eval-report` 都按当时的规则处理" in design
+    assert "the runner, `ojh finalize` and `ojh eval-report` all apply the rule of the time" in design
 
 
 def test_explicit_cards_can_be_waited_for_on_request():
