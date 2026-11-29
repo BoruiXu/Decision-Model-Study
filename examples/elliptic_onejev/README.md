@@ -1,12 +1,12 @@
 # Elliptic++ example: three rounds starting from the data module
 
-Task: decide whether a Bitcoin address (Elliptic++ address-level data) is illicit. The model's input is the address's transaction history up to the current time step (OneJev txhist rows), and its output the probabilities of `yes` (illicit) and `no` (licit). Train & tune uses joey-1's single-GPU full-parameter default recipe, and the run has **three rounds** (`stop.max_rounds` 3) of ① Data → ② Train & tune → ③ Compare → ④ Deliver → ⑤ Judge & decide. The task turns every optional part of the flow on (see "What the task turns on"): ③ Compare with all six baselines, a decision policy fitted for every candidate and baseline, the features adapter with its constraints, and in rounds 2 and 3 data generation (dgen) under a cap on generated rows and a dollar budget for its LLM calls. ③ Compare and dgen run in onejev-harness's python (`resources.onejev.python`), which needs numpy, scikit-learn, xgboost and pyyaml (`modules/common/install_deps.sh` installs them; `install_env.sh` runs it, step 3).
+Task: decide whether a Bitcoin address (Elliptic++ address-level data) is illicit. The model's input is the address's transaction history up to the current time step (OneJev txhist rows), and its output the probabilities of `yes` (illicit) and `no` (licit). Train & tune uses joey-1's single-GPU full-parameter default recipe, and the run has **three rounds** (`stop.max_rounds` 3) of ① Data → ② Train & tune → ③ Compare → ④ Deliver → ⑤ Judge & decide. The task turns every optional part of the flow on (see "What the task turns on"): ③ Compare with all six baselines, a decision policy fitted for every candidate and baseline, the features adapter with its constraints, and in rounds 2 and 3 data generation (dgen) under a cap on generated rows and a dollar budget for its LLM calls. Training, ③ Compare and dgen run in the in-repo onejev-harness (`onejev-harness/`, built by the repository's `setup.sh`), whose python has numpy, scikit-learn, xgboost and pyyaml (`setup.sh` runs `modules/train/install_env.sh`, which installs them through `modules/common/install_deps.sh`, step 3). The bases (joey-1, and elephant-1 for the team recipe) download on first use.
 
 The flow starts at the data module: round 1's data agent reads the raw data (the task's `data.sources`), writes its own preprocessing script that turns it into OneJev rows (the script and all the labelled rows are registered as the `corpus`), sets the split rule from the data (the task sets only each set's row count), and the split tool `dset` cuts out the testset, evalset, valset, the training pool and the trainset. No set is made or registered by hand.
 
 | File | Content |
 |---|---|
-| `task.template.json` | Task definition template: the raw data directory and the machine-specific values are placeholders `<…>`; the split rule gives only the debug-scale `sizes` |
+| `task.template.json` | Task definition template: the raw data directory and the machine-specific values are placeholders `<…>` (onejev-harness's paths are not among them: the in-repo one is the default); the split rule gives only the debug-scale `sizes` |
 | `TASK.template.md` | Its version for people, with the same placeholders |
 | `features_adapter.py` | The features adapter of the txhist state (the task's `features.adapter`): the generic model view plus per-role sums; only the transaction fields are editable; `repair` recomputes the summary from the transactions and `check` holds the consistency rules (counts, values >= 0, smallest <= largest <= total output) |
 | `README.md` | This file |
@@ -60,6 +60,10 @@ The task definition's `data` section tells the data agent what is wanted; how to
 
 Below, `<REPO_ROOT>` is the deployed framework repository, `<W>` this run's working directory, and `<ROWS_DIR>` the directory holding the three files above (absolute paths).
 
+### 0. Set the machine up
+
+As in "From a fresh clone" of the repository's `README.md`: `git clone` the repository to `<REPO_ROOT>`, run `bash <REPO_ROOT>/setup.sh --root <a directory on a big disk>` (the skills, the in-repo onejev-harness with its venv, caches and base models below `<root>/ojh`, the training libraries, checks; safe to rerun), and log in to Claude Code once (`claude`). The base models download on first use: joey-1 (about 5 GB) before the first `trsi check` or training, elephant-1 (about 18 GB) before ③ Compare's team recipe trains; add `--bases joey-1,elephant-1` to the `setup.sh` command to download them now instead.
+
 ### 1. Prepare the raw data
 
 On the machine that runs it, put the three files into `<ROWS_DIR>` (run `01_build_data.sh` on this machine, or copy them from elsewhere and check their sha256), and check the row counts:
@@ -84,10 +88,6 @@ Replace the placeholders in both files with one command, so the two files stay t
 |---|---|
 | `<ROWS_DIR>` | Absolute path of the raw data directory (the `path` of `data.sources`) |
 | `<REPO_ROOT>` | Absolute path of the framework repository (`resources.train_command` becomes `<REPO_ROOT>/modules/train/train` from it) |
-| `<OJH_PYTHON>` | onejev-harness's `.venv/bin/python` |
-| `<OJH_BIN>` | onejev-harness's `.venv/bin/ojh` |
-| `<OJH_MACHINE>` | ojh's `machine.yaml` |
-| `<OJH_ENV_FILE>` | ojh's environment file (`ojh-env.sh`) |
 | `<CLAUDE_BIN>` | Absolute path of `claude` (the first item of `runner.claude.command`) |
 | `"<GPU_IDS>"` (with the quotes) | The list of GPU numbers train & tune may use, e.g. `[0, 1]`; leave out GPUs that `nvidia-smi --query-gpu=index,memory.used --format=csv` shows someone using |
 | `"<JOEY1_GPU_HOURS>"` (with the quotes) | The GPU hours one joey-1 training is estimated to take (a number). There is no smoke training (there is no trainset before the run starts); for a 1000-row trainset start with 0.3 (0.18 measured on an A100, loosened a little) |
@@ -98,8 +98,6 @@ Replace the placeholders in both files with one command, so the two files stay t
 ```bash
 cd <W>/task
 sed -i -e 's#<ROWS_DIR>#/abs/path/addr_txhist_noul#g' -e 's#<REPO_ROOT>#/abs/path/rsi#g' \
-       -e 's#<OJH_PYTHON>#/abs/path/.venv/bin/python#g' -e 's#<OJH_BIN>#/abs/path/.venv/bin/ojh#g' \
-       -e 's#<OJH_MACHINE>#/abs/path/machine.yaml#g' -e 's#<OJH_ENV_FILE>#/abs/path/ojh-env.sh#g' \
        -e 's#<CLAUDE_BIN>#/abs/path/claude#g' -e 's#"<GPU_IDS>"#[0, 1]#g' -e 's#"<JOEY1_GPU_HOURS>"#0.3#g' \
        -e 's#"<ELEPHANT1_GPU_HOURS>"#0.5#g' -e 's#"<API_USD_BUDGET>"#20#g' -e 's#"<AGENT_USD_BUDGET>"#100#g' \
        task.json TASK.md
@@ -113,15 +111,16 @@ After `rsi init` the task definition is fixed, and changing `resources.onejev.es
 
 ```bash
 export PYTHONPATH=<REPO_ROOT> RSI_NO_BROWSER=1
-bash <REPO_ROOT>/modules/train/install_env.sh --ojh <ojh repo> --machine <OJH_MACHINE> --env-file <OJH_ENV_FILE>   # installs and checks the libraries training needs; go on only with exit code 0
-bash <REPO_ROOT>/modules/common/install_deps.sh --python <OJH_PYTHON> --check   # numpy, scikit-learn, xgboost, pyyaml for ③ Compare and dgen: every line ok
+O=<REPO_ROOT>/onejev-harness L=<REPO_ROOT>/.local/ojh
+bash <REPO_ROOT>/modules/train/install_env.sh --ojh $O --machine $L/machine.yaml --env-file $L/ojh-env.sh --check   # what setup.sh installed: "ready: nothing to do"
+bash <REPO_ROOT>/modules/common/install_deps.sh --python $O/.venv/bin/python --check   # numpy, scikit-learn, xgboost, pyyaml for ③ Compare and dgen: every line ok
 python3 -m rsi init <W>/ws --task <W>/task --no-open
 printf '# Working notes\n\nrepo root: %s\n' <REPO_ROOT> > <W>/ws/work/notes.md
 python3 -m rsi status <W>/ws
 <CLAUDE_BIN> -p 'reply ok' --output-format json      # ok in the result: module agents can start
 ```
 
-`<ojh repo>` is `<OJH_PYTHON>` without the trailing `/.venv/bin/python`; `install_env.sh` is safe to rerun (it changes nothing on a machine that is ready); usage in "Installing the environment" of `modules/train/README.md`. It also runs `modules/common/install_deps.sh --python <OJH_PYTHON>`, which installs the libraries ③ Compare and dgen import into onejev-harness's venv; the `--check` line above only confirms them (run `install_deps.sh --python <OJH_PYTHON>` without `--check` to install them alone).
+`<REPO_ROOT>/.local/ojh` holds the machine config and environment file `setup.sh` wrote (a link to `<root>/ojh` when `--root` was elsewhere); the task's `resources.onejev` defaults to them and to `$O/.venv/bin/python` and `.../ojh`. The two `--check` lines change nothing; when one reports something missing, rerun `bash <REPO_ROOT>/setup.sh --root <the same root>` (safe to rerun: it runs `install_env.sh` again, which also runs `modules/common/install_deps.sh`); usage in "Installing the environment" of `modules/train/README.md`.
 
 Register no set by hand: the four sets, the corpus and the pool are all produced and registered by the data dispatch in the run. Keep `<ROWS_DIR>` readable; round 1's data dispatch reads it.
 

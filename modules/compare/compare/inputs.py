@@ -4,7 +4,7 @@ import copy
 import json
 import os
 
-from rsi.rules import compare_settings
+from rsi.rules import compare_settings, onejev_settings
 
 
 def read_json(path):
@@ -34,7 +34,8 @@ class Inputs(object):
       valset each of those baselines names, for refits (None when the brief gives no rows of that set);
     - ids: the set ids to write into manifests (trainset, valset, evalset; testset at the milestone); purpose, round,
       task_path, brief;
-    - resources (resources.onejev, resources.gpu_ids) and train_command (for team_recipe);
+    - resources (resources.onejev, resolved by rsi.rules.onejev_settings, and resources.gpu_ids) and train_command
+      (for team_recipe);
     - milestone_compare only: comparison (the manifest of the best version's comparison), testset_inputs (the
       testset's inputs.jsonl, never its labels) and testset_id;
     - budget_left, spend_file: what remains of each resource, and where spend goes (docs/interfaces/spend.md).
@@ -51,7 +52,8 @@ class Inputs(object):
         self.task = read_json(self.task_path)
         self.settings = compare_settings(self.task)
         self.budget_left, self.spend_file = b.get("budget_left"), b.get("spend_file")
-        self.resources, self.train_command = b.get("resources") or {}, b.get("train_command")
+        self.resources, self.train_command = dict(b.get("resources") or {}), b.get("train_command")
+        self.resources["onejev"] = onejev_settings(b)   # the brief's are resolved already; an older brief's are not
         self.candidate_dir = inp.get("candidate")
         self.train_rows = read_jsonl(set_file(inp["trainset"], "rows")) if "trainset" in inp else []
         if "valset" in inp:

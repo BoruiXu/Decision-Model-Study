@@ -6,8 +6,10 @@ configuration (write_run). Nobody writes run.yaml by hand.
 From the brief and the task:
   run_name             the dispatch id (brief dispatch_id; else r<round>-<output directory name>)
   out_dir              <brief outdir>/trsi
-  ojh                  resources.onejev: ojh_bin, env_file, machine (or $RSI_ONEJEV_MACHINE); root, the ojh repository,
-                       is found from ojh_bin (or python): <root>/.venv/bin/ojh
+  ojh                  resources.onejev as rsi.rules.onejev_settings resolves it (by default the in-repo
+                       onejev-harness and the machine config and env file setup.sh writes): ojh_bin, env_file, machine
+                       (or $RSI_ONEJEV_MACHINE); root, the ojh repository, is found from ojh_bin (or python):
+                       <root>/.venv/bin/ojh
   start                the config_request of the brief's best_candidate (the current best version), else
                        resources.onejev.default_config
   space                search_space: base, recipe, overrides.onejev.<flag>, overrides.lora.<field>, max_steps
@@ -20,8 +22,9 @@ From the brief and the task:
   budget               gpu_hours: the brief's budget_left.compute_hours (null: no limit); estimate:
                        resources.onejev.estimate ({base: hours of one seed} or one number for every base)
   framework            what packing a candidate needs: task, trainset(_id), valset(_id), outdir, round, producer,
-                       python (resources.onejev.python with ~ and $VAR expanded: model.predict's interpreter; a
-                       variable that is not set is refused), train_command (modules/train/train),
+                       python (resources.onejev.python, resolved as ojh_bin is, ~ and $VAR expanded:
+                       model.predict's interpreter; a variable that is not set is refused), train_command
+                       (modules/train/train),
                        start_source (the config_source of the start's candidates), progress_file (the brief's
                        progress_file, else <outdir>/progress.json: trsi.progress writes it)
 """
@@ -31,6 +34,7 @@ import json
 import math
 import os
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -48,6 +52,16 @@ DERIVED = {"full_finetune", "fsdp", "attention", "readout", "multimodal", "eval_
            "merged_dir", "worst_case", "dump_first_grad", "eval_limit", "dist_backend"}
 DEFAULT_GUARDS = {"ece": 0.02, "brier": 0.005}
 TRAIN_COMMAND = MODULE_DIR / "train"
+REPO = MODULE_DIR.parent.parent   # the framework repository
+
+
+def framework_paths() -> None:
+    """<REPO> and <REPO>/modules/common first on sys.path (trsi runs with only modules/train on it): rsi (its rules)
+    and modules/common's bases and dpolicy, ahead of anything installed."""
+    for p in (str(REPO), str(REPO / "modules" / "common")):
+        if p in sys.path:
+            sys.path.remove(p)
+        sys.path.insert(0, p)
 
 
 class ConfigError(ValueError):
@@ -280,10 +294,6 @@ def ojh_root_of(onejev: dict) -> Path | None:
     return None
 
 
-def machine_of(onejev: dict) -> str | None:
-    return onejev.get("machine") or os.environ.get("RSI_ONEJEV_MACHINE") or None
-
-
 def _values(v, where: str) -> list:
     if isinstance(v, list):
         return list(v)
@@ -351,14 +361,14 @@ def write_run(home: Path, *, task_path: Path, trainset: Path, trainset_id: str, 
     if not m.get("higher_is_better", True):
         raise ConfigError(f"metrics.primary {m.get('primary')} is lower-is-better; trsi's rules compare a "
                           "higher-is-better primary metric")
-    onejev = (task.get("resources") or {}).get("onejev") or {}
-    for k in ("python", "ojh_bin"):
-        if not onejev.get(k):
-            raise ConfigError(f"the task's resources.onejev.{k} is missing")
-    python = os.path.expandvars(os.path.expanduser(str(onejev["python"])))
+    framework_paths()
+    from rsi.rules import onejev_settings
+    onejev = onejev_settings(task)
+    python = onejev["python"]
     if "$" in python:
-        raise ConfigError(f"the task's resources.onejev.python {onejev['python']!r} names a variable that is not set "
-                          f"here ({python})")
+        given = ((task.get("resources") or {}).get("onejev") or {}).get("python")
+        raise ConfigError(f"the task's resources.onejev.python {given!r} names a variable that is not set here "
+                          f"({python})")
     start = request_mapping(start_req, "start", start_note)
     if not start["base"]:
         raise ConfigError("the start's config_request has no base")
@@ -384,8 +394,8 @@ def write_run(home: Path, *, task_path: Path, trainset: Path, trainset_id: str, 
     ojh = {"bin": onejev["ojh_bin"]}
     if onejev.get("env_file"):
         ojh["env_file"] = onejev["env_file"]
-    if machine_of(onejev):
-        ojh["machine"] = machine_of(onejev)
+    if onejev.get("machine"):
+        ojh["machine"] = onejev["machine"]
     if root is not None:
         ojh["root"] = str(root)
     rules = {"seeds": seeds, "probe_margin": s.get("probe_margin", 0.035), "accept_margin": s.get("accept_margin", 0.035)}

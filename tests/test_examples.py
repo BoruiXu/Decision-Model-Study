@@ -9,7 +9,7 @@ import unittest
 
 from rsi import datasplit as DS
 from rsi import rows as R
-from rsi.rules import adapter_path, compare_settings, policy_settings
+from rsi.rules import ONEJEV_PATHS, adapter_path, compare_settings, policy_settings
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "modules", "common"))
@@ -44,9 +44,7 @@ def small_txhist_state():
 class TestEllipticExample(unittest.TestCase):
     def test_template_is_a_valid_task_once_filled(self):
         text = read(TEMPLATE_JSON)
-        for k, v in {"<ROWS_DIR>": "/data/addr_txhist_noul", "<REPO_ROOT>": "/repo", "<OJH_PYTHON>": "/o/python",
-                     "<OJH_BIN>": "/o/ojh", "<OJH_MACHINE>": "/o/machine.yaml", "<OJH_ENV_FILE>": "/o/env.sh",
-                     "<CLAUDE_BIN>": "/c/claude", '"<GPU_IDS>"': "[0, 1]", '"<JOEY1_GPU_HOURS>"': "0.3",
+        for k, v in {"<ROWS_DIR>": "/data/addr_txhist_noul", "<REPO_ROOT>": "/repo", "<CLAUDE_BIN>": "/c/claude", '"<GPU_IDS>"': "[0, 1]", '"<JOEY1_GPU_HOURS>"': "0.3",
                      '"<ELEPHANT1_GPU_HOURS>"': "0.5", '"<API_USD_BUDGET>"': "20",
                      '"<AGENT_USD_BUDGET>"': "50"}.items():
             text = text.replace(k, v)
@@ -58,6 +56,7 @@ class TestEllipticExample(unittest.TestCase):
                                                          "testset": 1000}})   # only the debug sizes are pinned
         self.assertEqual(task["data"]["rows"]["expect"], {"rows": 291419, "label_counts": {"yes": 14720, "no": 276699}})
         self.assertEqual(set(PLACEHOLDER.findall(read(TEMPLATE_JSON))), set(PLACEHOLDER.findall(read(TEMPLATE_MD))))
+        self.assertFalse([k for k in ONEJEV_PATHS if k in task["resources"]["onejev"]])   # the in-repo ojh by default
         self.assertFalse(os.path.exists(os.path.join(EXAMPLE, "prepare_sets.py")))
         # Every new section is on: ③ Compare's six baselines (the team recipe on elephant-1), the decision policy,
         # the features adapter with its constraints, the generated-row cap, both dollar budgets, three rounds.

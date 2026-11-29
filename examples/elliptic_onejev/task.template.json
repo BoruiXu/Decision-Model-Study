@@ -66,10 +66,6 @@
   "resources": {
     "train_command": "<REPO_ROOT>/modules/train/train",
     "onejev": {
-      "python": "<OJH_PYTHON>",
-      "ojh_bin": "<OJH_BIN>",
-      "machine": "<OJH_MACHINE>",
-      "env_file": "<OJH_ENV_FILE>",
       "default_config": {"base": "joey-1", "recipe": null, "overrides": {}, "seed": 0, "max_steps": null},
       "estimate": {"joey-1": "<JOEY1_GPU_HOURS>", "elephant-1": "<ELEPHANT1_GPU_HOURS>"}
     },

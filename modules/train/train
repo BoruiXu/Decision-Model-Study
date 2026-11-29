@@ -26,9 +26,10 @@ catalog default recipe (null), no overrides, seed 0, max_steps null. overrides m
 values; max_steps is the override onejev.max_steps. Relative recipe paths are looked up under modules/train, then under
 the ojh repository.
 
-From the task: resources.onejev.python (the ojh .venv python: this command re-runs itself in it, and it is
-model.predict's interpreter), ojh_bin, env_file, machine (else $RSI_ONEJEV_MACHINE), resources.gpu_ids (the cards it
-may use). Environment: RSI_TRAIN_GPUS ("0" or "0,1") picks the cards, else the idle ones nvidia-smi shows;
+From the task: resources.onejev as rsi.rules.onejev_settings resolves it (by default the in-repo onejev-harness, with
+the machine config and env file setup.sh writes): python (the ojh .venv python: this command re-runs itself in it, and
+it is model.predict's interpreter), ojh_bin, env_file, machine (else $RSI_ONEJEV_MACHINE); resources.gpu_ids (the cards
+it may use). A base missing from ojh's model directory is downloaded (ojh fetch-base) before the training. Environment: RSI_TRAIN_GPUS ("0" or "0,1") picks the cards, else the idle ones nvidia-smi shows;
 RSI_TRAIN_POLL is the seconds between checks of the ojh run (default 60). Work files (run.yaml, records) go to
 <out>.trsi/, next to the candidate; the ojh experiment is named after the task and "train-" + the first 8 hex digits
 of the sha256 of the real path of --out, so trainings of the same configuration into different --out do not collide.
@@ -48,11 +49,12 @@ import signal
 import sys
 import time
 
-TRSI_VERSION = "1.5.0"
+TRSI_VERSION = "1.6.1"
 OJH_COMMIT = "ca0e8f0"
 ONEJEV_COMMIT = "81ce62f"
 DEFAULTS = {"base": "joey-1", "recipe": None, "overrides": {}, "seed": 0, "max_steps": None}
 HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
 TRAINING = {}   # the ojh training while it runs: {"session", "run_dir"}, for a stop
 RUN = {}        # {"run": the trsi RunConfig} once run.yaml is written, for progress.json on the failure path
 PENDING = []    # a stop signal that came while ojh was starting the training
@@ -78,13 +80,20 @@ def stop_handlers(handler):
 
 
 def reexec_in_ojh_python(task):
-    """Run again in resources.onejev.python (trsi needs pyyaml, model.predict the ojh .venv)."""
-    python = ((task.get("resources") or {}).get("onejev") or {}).get("python")
-    python = python and os.path.expandvars(os.path.expanduser(str(python)))
-    if python and "$" not in python and os.path.abspath(sys.executable) != os.path.abspath(python) \
-            and not os.environ.get("RSI_TRAIN_REEXEC"):   # a variable left unset: write_run says so
-        os.environ["RSI_TRAIN_REEXEC"] = "1"
-        os.execv(python, [python, os.path.abspath(__file__)] + sys.argv[1:])
+    """Run again in resources.onejev.python, resolved by rsi.rules.onejev_settings (trsi needs pyyaml, model.predict
+    the ojh .venv)."""
+    if REPO not in sys.path:
+        sys.path.insert(0, REPO)
+    from rsi.rules import onejev_settings
+    python = onejev_settings(task)["python"]
+    if "$" in python or os.path.abspath(sys.executable) == os.path.abspath(python) \
+            or os.environ.get("RSI_TRAIN_REEXEC"):   # a variable left unset: write_run says so
+        return
+    if os.sep in python and not os.path.exists(python):
+        raise RuntimeError("resources.onejev.python %s does not exist: `bash %s/setup.sh` builds the in-repo "
+                           "onejev-harness, or set resources.onejev.python" % (python, REPO))
+    os.environ["RSI_TRAIN_REEXEC"] = "1"
+    os.execv(python, [python, os.path.abspath(__file__)] + sys.argv[1:])
 
 
 def trsi_call(main, *args):
@@ -111,7 +120,7 @@ def write_progress(run):
 
 def train(a, task):
     sys.path.insert(0, HERE)
-    sys.path.insert(1, os.path.join(os.path.dirname(os.path.dirname(HERE)), "modules", "common"))   # dpolicy (packing)
+    sys.path.insert(1, os.path.join(REPO, "modules", "common"))   # dpolicy (packing)
     import trsi
     from pathlib import Path
     from trsi import archive, harness

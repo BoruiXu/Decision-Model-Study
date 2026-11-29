@@ -1,7 +1,8 @@
 """The GPU baselines as one long job (zero_shot, few_shot, team_recipe), their re-prediction on a refreshed evalset,
 and the milestone's scoring on the testset inputs. No GPU: a fake nvidia-smi, the fake scorer fake_ojh_score.py
 (COMPARE_TEST_SCORER) and a fake train command, whose candidate's predict gives every row the trainset's prior; the
-fake train command and that predict append "train" and "predict" to $FAKE_CALLS_LOG. Like the real one, the fake train
+fake train command and that predict append "train" and "predict" to $FAKE_CALLS_LOG, the fake ojh's fetch-base
+"fetch-base". Like the real one, the fake train
 command fails at packing when its config_request is outside the task's search_space (rsi.space, as `rsi validate
 candidate` checks it); the GPU task's search_space covers a tuning dimension only, not the team recipe."""
 import json
@@ -84,6 +85,10 @@ with open(a.out, "w") as f:
 '''
 
 
+# fetch-base <name> --machine <file>: the base's directory under <dir of file>/models (the world's model_dir)
+FAKE_OJH = '#!/bin/sh\necho fetch-base >> "$FAKE_CALLS_LOG"\nmkdir -p "$(dirname "$4")/models/$2"\n'
+
+
 def executable(path, text):
     path.write_text(text)
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -129,8 +134,8 @@ def ids_of(path):
 
 @pytest.fixture
 def world(tmp_path_factory, monkeypatch):
-    """A fake GPU machine: nvidia-smi with one idle card, an ojh repository whose catalog knows the base tiny-1, a
-    machine config whose model_dir holds it, and the fake train command."""
+    """A fake GPU machine: nvidia-smi with one idle card, an ojh repository whose catalog knows the base tiny-1 (and
+    whose fake ojh downloads it), a machine config whose model_dir holds it, and the fake train command."""
     root = tmp_path_factory.mktemp("gpu")
     (root / "bin").mkdir()
     executable(root / "bin" / "nvidia-smi", "#!/bin/sh\necho '0, GPU-fake-0, 3, 81917'\n")
@@ -142,6 +147,8 @@ def world(tmp_path_factory, monkeypatch):
     (root / "ojh" / "examples" / "recipes").mkdir(parents=True)
     (root / "ojh" / "examples" / "recipes" / "tiny_full_1gpu.yaml").write_text(
         "mode: full\ngpus: 1\nonejev:\n  dtype: bfloat16\n  lr: 1.0e-5\n")
+    (root / "ojh" / ".venv" / "bin").mkdir(parents=True)
+    executable(root / "ojh" / ".venv" / "bin" / "ojh", FAKE_OJH)
     (root / "models" / "tiny-1").mkdir(parents=True)
     (root / "machine.yaml").write_text("python: python3\nmodel_dir: models\nout_root: runs\nenv:\n  HF_HUB_OFFLINE: 1\n")
     monkeypatch.setenv("PATH", "%s%s%s" % (root / "bin", os.pathsep, os.environ["PATH"]))
@@ -239,7 +246,8 @@ def brief_with_team_baseline_on_old_evalset(tmp_path, tmp_path_factory, world):
                       name="refresh.json", **fields(world, task, tmp_path, compute_hours=0.2))
 
 
-def test_gpu_baselines_run_as_a_long_job(tmp_path, gpu_brief):
+def test_gpu_baselines_run_as_a_long_job(tmp_path, gpu_brief, world):
+    shutil.rmtree(str(world / "models" / "tiny-1"))   # downloaded once, before zero_shot scores it
     main(["run", "--brief", gpu_brief, "--outdir", str(tmp_path), "--mode", "first"])
     hb = handback(tmp_path)
     assert hb["status"] == "long_job"
@@ -255,7 +263,8 @@ def test_gpu_baselines_run_as_a_long_job(tmp_path, gpu_brief):
         "compare:zero_shot", "compare:few_shot", "compare:team_recipe", "compare:team_recipe"]
     team = manifest(tmp_path / "bl-team_recipe")
     assert os.access(str(tmp_path / "bl-team_recipe" / team["model"]["predict"]), os.X_OK)
-    assert read_calls_log() == ["train", "predict", "predict"]   # valset at packing, then the evalset inputs
+    # the base fetched once; the team recipe's valset predicted at packing, then the evalset inputs
+    assert read_calls_log() == ["fetch-base", "train", "predict", "predict"]
     # the train command got the task with a search_space that also allows the team recipe's config, else the same
     derived = read_json(tmp_path / "gpu-1" / "team_recipe" / "team" / "task.json")
     assert dict(derived, search_space=task["search_space"]) == task

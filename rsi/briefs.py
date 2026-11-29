@@ -42,13 +42,14 @@ inputs, per purpose (rsi.flow.PURPOSES):
                         predictions (baseline_test_<id>: reported on the testset in baselines_test)
 
 Every data brief also carries `dset` (dset_command: the split tool's command prefix), and the trainset purpose also
-`dgen` (dgen_command: the data generation tool's), `features` (as compare's) and `resources` (resources.onejev and
-resources.gpu_ids: dgen score-pool runs model.predict on an idle card of gpu_ids); the train and compare briefs carry
+`dgen` (dgen_command: the data generation tool's), `features` (as compare's) and `resources` (resources_of:
+resources.onejev resolved by rsi.rules.onejev_settings, the in-repo onejev-harness by default, and resources.gpu_ids:
+dgen score-pool runs model.predict on an idle card of gpu_ids); the train and compare briefs carry
 `train_command` (compare trains the team's recipe as a baseline with it): the data module does not train (whether a
 new trainset helps is judged by the round's train and judge dispatches), so its brief names no train command. The
 compare brief also carries `compare` (rsi.rules.compare_settings: null when ③ is off), `policy` (the task's policy
 section or null), `features` (rsi.rules.features_settings, the adapter as an absolute path) and `resources`
-(resources.onejev and resources.gpu_ids). Every judge brief carries `best`, and `comparison` (the comparison whose
+(resources_of, as the train brief's). Every judge brief carries `best`, and `comparison` (the comparison whose
 baselines its evaluation reports, null when none) and `strongest` ({"name", "id"} of that comparison's strongest
 baseline on the valset, or null). Every purpose of data, train
 and deliver also gives the module's own records of earlier rounds (records whose module is this module, for train
@@ -72,7 +73,8 @@ import rsi
 from rsi import datasplit as DS
 from rsi import flow as F
 from rsi.progress import PROGRESS_FILE
-from rsi.rules import RESOURCES, adapter_path, amount_text, compare_settings, features_settings, flow_settings, ledger
+from rsi.rules import (RESOURCES, adapter_path, amount_text, compare_settings, features_settings, flow_settings, ledger,
+                       onejev_settings)
 from rsi.timing import plural
 from rsi.workspace import SPEND_FILE, RsiError
 
@@ -163,13 +165,18 @@ def dset_command():
 
 def dgen_command(task):
     """The command prefix of the data module's generation tool (modules/data/dgen), given to the data brief of the
-    trainset purpose. It runs in the task's resources.onejev.python (the ojh venv, where install_deps.sh puts numpy and
-    scikit-learn; ~ and $VAR expanded, as trsi does), else python3."""
+    trainset purpose. It runs in the task's resources.onejev.python as rsi.rules.onejev_settings resolves it (the ojh
+    venv, where install_deps.sh puts numpy and scikit-learn; by default the in-repo onejev-harness's)."""
     root = repo_root()
     path = os.pathsep.join([os.path.join(root, "modules", "data"), os.path.join(root, "modules", "common"), root])
-    python = ((task.get("resources") or {}).get("onejev") or {}).get("python") or "python3"
-    python = os.path.expandvars(os.path.expanduser(str(python)))
-    return "PYTHONPATH=%s %s -m dgen" % (shlex.quote(path), shlex.quote(python))
+    return "PYTHONPATH=%s %s -m dgen" % (shlex.quote(path), shlex.quote(onejev_settings(task)["python"]))
+
+
+def resources_of(task):
+    """The resources a train, compare or data (trainset) brief gives: resources.onejev resolved
+    (rsi.rules.onejev_settings: the in-repo onejev-harness by default) and resources.gpu_ids when the task gives it."""
+    res = task.get("resources") or {}
+    return dict([("onejev", onejev_settings(task))] + [(k, res[k]) for k in ("gpu_ids",) if k in res])
 
 
 def train_command(task):
@@ -543,23 +550,20 @@ def build_brief(ws, module, dispatch_id=None, purpose=None):
         if purpose == "sets":
             brief["sources"] = DS.source_paths(task)
         if purpose == "trainset":
-            res = task.get("resources") or {}
             brief["dgen"] = dgen_command(task)
             brief["features"] = dict(features_settings(task), adapter=adapter_path(task))
-            brief["resources"] = dict((k, res[k]) for k in ("onejev", "gpu_ids") if k in res)  # score-pool's card
+            brief["resources"] = resources_of(task)  # score-pool's card
     if module == "train":
-        res = task.get("resources") or {}
         brief["train_command"] = train_command(task)
         brief["search_space"] = task.get("search_space")
         brief["search"] = task.get("search") or {}
-        brief["resources"] = dict((k, res[k]) for k in ("onejev", "gpu_ids") if k in res)
+        brief["resources"] = resources_of(task)
         brief["checkin_minutes"] = flow_settings(task)["checkin_minutes"]  # null: no check-ins
     if module == "compare":
-        res = task.get("resources") or {}
         brief["compare"] = compare_settings(task)
         brief["policy"] = task.get("policy")
         brief["features"] = dict(features_settings(task), adapter=adapter_path(task))
-        brief["resources"] = dict((k, res[k]) for k in ("onejev", "gpu_ids") if k in res)
+        brief["resources"] = resources_of(task)
         brief["train_command"] = train_command(task)
     if module == "judge":
         brief["best"] = _best(ws)
@@ -715,8 +719,9 @@ def render_brief(brief):
                  "`config_request` must lie in it and its `code_version.entry` must be the train command above): %s"
                  % (_json(b.get("search_space")) if b.get("search_space") is not None
                     else "not given by the task: use the train command's default config"))
-        L.append("- Search settings (the task's `search`): %s; resources (the task's `resources.onejev`, "
-                 "`resources.gpu_ids`): %s." % (_json(b.get("search") or {}), _json(b.get("resources") or {})))
+        L.append("- Search settings (the task's `search`): %s; resources (the task's `resources.onejev` with its paths "
+                 "resolved, by default the in-repo onejev-harness, and `resources.gpu_ids`): %s."
+                 % (_json(b.get("search") or {}), _json(b.get("resources") or {})))
         if b.get("checkin_minutes"):
             L.append("- During a long job the engine has this session do a check-in every %s (the feedback starts with "
                      "`# Check-in`, not a return): check the environment, deal with any problem first, and while the "

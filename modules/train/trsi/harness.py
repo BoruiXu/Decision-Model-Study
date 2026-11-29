@@ -20,7 +20,7 @@ from pathlib import Path
 import yaml
 
 from .candidate import Candidate, file_sha256, trial_id
-from .config import RunConfig
+from .config import RunConfig, framework_paths
 
 
 class HarnessError(RuntimeError):
@@ -160,8 +160,26 @@ def _args(run: RunConfig, cmd: str, exp: Path, c: Candidate, gpus: list[int]) ->
     return args
 
 
+def ensure_base(run: RunConfig, base: str) -> str:
+    """The base's directory in ojh's model directory, downloaded first with `ojh fetch-base` when it is not there
+    (modules/common/bases.py: detached, so a rerun after the caller was cut off waits for the same download; lines on
+    stdout as it starts, every minute with "downloading <base>", and as it ends); HarnessError when the catalog does
+    not know it or the download fails."""
+    framework_paths()
+    from bases import BaseError
+    from bases import ensure_base as ensure
+    onejev = {"ojh_bin": run.ojh.bin, "env_file": run.ojh.env_file and str(run.ojh.env_file),
+              "machine": run.ojh.machine and str(run.ojh.machine)}
+    try:
+        return ensure(onejev, base)
+    except BaseError as e:
+        raise HarnessError(str(e)) from None
+
+
 def launch(run: RunConfig, c: Candidate, seed: int, gpus: list[int]) -> dict:
-    """ojh run for one seed; returns immediately with ojh's JSON (run_dir, session, log, done, result, ...)."""
+    """ojh run for one seed, its base downloaded first when missing (ensure_base); returns as soon as ojh has started
+    the training, with ojh's JSON (run_dir, session, log, done, result, ...)."""
+    ensure_base(run, c.base)
     exp = write_workspace(run, c, seed)
     args = _args(run, "run", exp, c, gpus)
     if run.gpus.allow_shared:
@@ -173,7 +191,9 @@ def launch(run: RunConfig, c: Candidate, seed: int, gpus: list[int]) -> dict:
 
 
 def check(run: RunConfig, c: Candidate, seed: int, gpus: list[int]) -> dict:
-    """ojh check: prepare, config, adapter, plan-only and environment checks, without the cards."""
+    """ojh check: prepare, config, adapter, plan-only and environment checks, without the cards; its base downloaded
+    first when missing (ensure_base: OneJev's plan-only loads the config and tokenizer from <model_dir>/<base>)."""
+    ensure_base(run, c.base)
     return _ojh(run, _args(run, "check", write_workspace(run, c, seed), c, gpus))
 
 

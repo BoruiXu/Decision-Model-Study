@@ -12,9 +12,10 @@
 Items: {"name", "action", "source_id", "spec", "spec_sha256", "sub", "key"}. action is `train` (a new baseline),
 `repredict` (a registered one on a refreshed evalset: predictions_val copied from it, the evalset inputs predicted
 again) or `test` (the milestone: the testset inputs predicted; the valset and evalset predictions copied).
-zero_shot and few_shot score the base model through ojh's scorer (score_base); team_recipe is trained by the train
-command (train_team) and predicts with its packed model.predict, a stored model a later refresh or the milestone runs
-again without training. trsi (modules/train/trsi) is imported when used: the card (trsi.harness._idle) and
+zero_shot and few_shot score the base model through ojh's scorer (score_base), downloaded first when ojh's model
+directory lacks it (modules/common/bases.py, before the card is picked and the clock starts); team_recipe is trained by
+the train command (train_team) and predicts with its packed model.predict, a stored model a later refresh or the
+milestone runs again without training. trsi (modules/train/trsi) is imported when used: the card (trsi.harness._idle) and
 model.predict's code (trsi.pack.PREDICT_PY) are its own.
 """
 import collections
@@ -37,6 +38,7 @@ import traceback
 from rsi import metrics as M
 from rsi import space as S
 
+from bases import ensure_base, environment, model_dir as ojh_model_dir
 from features.table import real_rows
 
 from . import cpu
@@ -337,7 +339,8 @@ def _load_yaml(path):
 
 
 def ojh_repo(onejev):
-    """The onejev-harness repository: the parent of the .venv of resources.onejev.ojh_bin (<repo>/.venv/bin/ojh)."""
+    """The onejev-harness repository: the parent of the .venv of resources.onejev.ojh_bin (<repo>/.venv/bin/ojh; the
+    in-repo onejev-harness's by default, rsi.rules.onejev_settings)."""
     ojh_bin = onejev.get("ojh_bin")
     if not ojh_bin:
         raise RuntimeError("resources.onejev.ojh_bin is not set: the base model's catalog entry cannot be found")
@@ -349,21 +352,12 @@ def ojh_repo(onejev):
 
 
 def _machine(onejev):
-    """(model_dir, env) of ojh's machine config resources.onejev.machine, as ojh reads it (harness/config.py:
-    ~ and $VAR expanded, a relative model_dir taken from the file's directory); without one ojh's inferred model_dir
-    ($OJH_MODEL_DIR, else ~/.cache/onejev-harness/models) and no env."""
+    """(model_dir, env) of ojh's machine config, as ojh reads it: model_dir by bases.model_dir (the env file sourced),
+    env the config's env section (none without a machine config)."""
+    env = environment(onejev)
     path = onejev.get("machine")
-    if not path:
-        d = os.environ.get("OJH_MODEL_DIR") or "~/.cache/onejev-harness/models"
-        return os.path.abspath(os.path.expanduser(d)), {}
-    path = os.path.expandvars(os.path.expanduser(str(path)))
-    conf = _load_yaml(path)
-    d = os.path.expandvars(os.path.expanduser(str(conf.get("model_dir") or "")))
-    if not d:
-        raise RuntimeError("%s has no model_dir" % path)
-    d = d if os.path.isabs(d) else os.path.join(os.path.dirname(os.path.abspath(path)), d)
-    env = dict((str(k), str(v)) for k, v in (conf.get("env") or {}).items())
-    return d, env
+    conf = _load_yaml(os.path.expandvars(os.path.expanduser(str(path)))) if path else {}
+    return ojh_model_dir(onejev, env), dict((str(k), str(v)) for k, v in (conf.get("env") or {}).items())
 
 
 def base_scoring(onejev, base):
@@ -623,6 +617,7 @@ def _base_item(inputs, item, res_dir, clock):
     if not base:
         raise RuntimeError("no base model: set compare.%s.base or resources.onejev.default_config.base"
                            % item["name"])
+    ensure_base(onejev, base)   # a download is not GPU time: before the card and the clock
     if action == "train":
         sets = {"val": inputs.val_inputs, "eval": inputs.eval_inputs}
     else:

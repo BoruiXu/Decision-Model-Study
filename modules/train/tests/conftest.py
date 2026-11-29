@@ -209,8 +209,13 @@ def env(tmp_path, monkeypatch, capsys):
     (e.ojh_root / "catalog" / "bases" / "joey-1.yaml").write_text(
         yaml.safe_dump({"name": "joey-1", "multimodal": True,
                         "default_recipes": {1: "examples/recipes/joey_full_1gpu.yaml"}}))
+    for base in ("elephant-1", "mammoth-1"):   # every base is downloaded (the machine's model_dir has them)
+        (e.ojh_root / "catalog" / "bases" / f"{base}.yaml").write_text(yaml.safe_dump({"name": base, "multimodal": True}))
+    for base in ("joey-1", "elephant-1", "mammoth-1"):
+        (tmp_path / "models" / base).mkdir(parents=True)
     executable(e.ojh_root / ".venv" / "bin" / "ojh", f"#!/bin/sh\nexec {sys.executable} {HERE / 'fake_ojh.py'} \"$@\"\n")
-    (tmp_path / "machine.yaml").write_text("out_root: /nowhere\n")
+    (tmp_path / "machine.yaml").write_text("out_root: /nowhere\nmodel_dir: models\n")
+    monkeypatch.setenv("OJH_MACHINE", str(tmp_path / "machine.yaml"))   # ojh's own lookup when run.yaml names none
     (tmp_path / "fake_nvidia_smi.py").write_text(FAKE_NVIDIA_SMI)
     executable(tmp_path / "bin" / "nvidia-smi",
                f"#!/bin/sh\nexec {sys.executable} {tmp_path / 'fake_nvidia_smi.py'} \"$@\"\n")
@@ -226,13 +231,15 @@ def env(tmp_path, monkeypatch, capsys):
     write_set(e.valset, "valset", [row(i, "val") for i in range(100, 200)], with_inputs=True)
     monkeypatch.setenv("FAKE_OJH_OUT", str(tmp_path / "ojh_runs"))
     monkeypatch.setenv("FAKE_OJH_CALLS", str(e.calls))
+    monkeypatch.setenv("FAKE_OJH_FETCHES", str(tmp_path / "fetches.txt"))
     monkeypatch.delenv("FAKE_OJH_PENDING", raising=False)
     monkeypatch.setenv("FAKE_OJH_QUALITY", "{}")
     monkeypatch.setenv("TRSI_TEST_SCORER", str(HERE / "fake_scorer.py"))
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.delenv("FAKE_SCORER_FAIL", raising=False)
     monkeypatch.delenv("FAKE_SCORER_CALLS", raising=False)
-    for k in ("FAKE_SCORER_OOM_CARD", "FAKE_OJH_SLEEP", "FAKE_TMUX_GONE", "FAKE_GPU_BUSY_ONCE", "FAKE_OJH_CLEANUP_SKIP"):
+    for k in ("FAKE_SCORER_OOM_CARD", "FAKE_OJH_SLEEP", "FAKE_TMUX_GONE", "FAKE_GPU_BUSY_ONCE", "FAKE_OJH_CLEANUP_SKIP",
+              "FAKE_OJH_FETCH_FAIL"):
         monkeypatch.delenv(k, raising=False)
     e.write_task()
     e.write_brief()

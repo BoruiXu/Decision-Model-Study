@@ -18,31 +18,44 @@ The framework uses only the Python standard library and is not tied to any parti
 | `rsi/schemas/` | JSON schemas of the artifact kinds and the task definition |
 | `skills/rsi-orchestrator/` | A thin "operator" skill: drafts the task definition with the user, runs `rsi run`, relays the questions waiting for an answer and records the answers with `rsi answer`, relays progress; it does not decide the flow. `templates/` holds the task description template, a filled-in task definition example and a description of the brief's structure |
 | `modules/data/`, `modules/train/`, `modules/deliver/`, `modules/judge/` | One folder per module, each kept by its module owner: the entry skill `SKILL.md` (the engine gives its full text to the module agent when it dispatches it; fixed inputs, outputs, gates and how to run it standalone), plus the module's own code, references and tests. `modules/train/` is the train module: the `trsi` command line, the train command `train` and `reference/`; see its `README.md` |
-| `modules/common/` | Standard-library components the modules share, not a module: `features` (a row's state as numbers for baselines and data generation, the task's features adapter) |
+| `modules/common/` | Standard-library components the modules share, not a module: `features` (a row's state as numbers for baselines and data generation, the task's features adapter), `bases.py` (base models fetched on demand) |
+| `onejev-harness/` | The training harness `ojh` (merged in with its history): OneJev pinned, its skills, its own `setup.sh`; built by `setup.sh` |
+| `setup.sh` | One command that sets a machine up: skills, the training environment, checks (see "From a fresh clone") |
 | `modules/_template/SKILL.md` | The template of a module skill |
 | `docs/design.md` | Top-level design |
 | `docs/interfaces/` | Interface descriptions of the artifact kinds: overview, task definition, data, models, delivery, evaluation and plan, experiment records, module inputs and outputs, and the flow engine (`engine.md`: actions, the dispatch and decision records in STATE, decision points, runners, exit codes, locks) |
 | `docs/superpowers/plans/` | Implementation plans |
 | `tests/` | Standard-library unittest tests |
 
-## Install
+## From a fresh clone
 
-No pip install is needed, only Python 3.9 or later. To let Claude Code find the skills, symlink the top-level skill and the four module skills into a Claude Code skill directory: `~/.claude/skills/` for use in all projects, or a project's `.claude/skills/` for use in that project only:
+On the machine that runs the loop (a GPU machine for real runs; module agents, training and ③ Compare all run there):
 
 ```bash
-REPO=/path/to/RSI_code_driven_harness   # absolute path of this repository
-mkdir -p ~/.claude/skills
-ln -sfn "$REPO/skills/rsi-orchestrator" ~/.claude/skills/rsi-orchestrator
-for m in data train deliver judge; do
-  ln -sfn "$REPO/modules/$m" ~/.claude/skills/rsi-$m
-done
+git clone <this repository> rsi && cd rsi
+bash setup.sh --root /big/disk/rsi   # skills, the training environment below /big/disk/rsi/ojh, checks; safe to rerun
+claude                               # once: log in to Claude Code
+# prepare the task's data on this machine, then write the task (with /rsi-orchestrator in Claude Code, or by hand
+# from skills/rsi-orchestrator/templates/ or an example such as examples/elliptic_onejev/)
+PYTHONPATH=$PWD python3 -m rsi validate task <task dir>
+PYTHONPATH=$PWD python3 -m rsi init <ws> --task <task dir>
+PYTHONPATH=$PWD python3 -m rsi run <ws>
 ```
 
-Use symlinks, not copies: the operator skill resolves the symlinks of its own SKILL.md to the real path and walks up to the directory that holds `rsi/cli.py`, which it takes as the repository root `<repo root>`; it then calls commands as `PYTHONPATH=<repo root> python3 -m rsi ...` (it asks the user when it finds none). The train command is `<repo root>/modules/train/train` by default, and the task definition's `resources.train_command` (an absolute path) can replace it; it is called with `PYTHONPATH=<repo root>` in the environment. Module agents are dispatched by the engine, which gives them the full text of `modules/<module>/SKILL.md` directly and does not rely on these links; the links let module owners run a module standalone in their own sessions. `modules/_template/` is the template for writing a module skill and needs no link.
+`setup.sh` (`bash setup.sh --help`; `--check` changes nothing and prints what it would do; `--bases <name,...>` also downloads those bases now):
+
+1. **Skills**: symlinks `skills/rsi-orchestrator` and `modules/{data,train,deliver,judge}` (as `rsi-<module>`), plus onejev-harness's `skills/*`, into `--skills-dir` (default `~/.claude/skills`; a project's `.claude/skills/` works too). A link that points elsewhere is replaced; a real directory of the same name is never touched (it says so and skips it). Links, not copies: the operator skill resolves its own SKILL.md to the real path and walks up to the directory that holds `rsi/cli.py`, which it takes as `<repo root>`, and the links stay current after `git pull`.
+2. **Training environment** (left out with `--skip-env`, e.g. on a laptop that only runs the mock tests): the in-repo onejev-harness (`onejev-harness/`, the training harness `ojh`) is built with its own `setup.sh` (uv, Python 3.11, the venv, pinned packages, OneJev; no root needed), every directory it writes (uv, Python, venv, caches, base models, runs, temporary files) below `<root>/ojh`. `--root` defaults to `<repo>/.local` (git-ignored); on a machine whose home disk is small, pass a big disk. It writes ojh's env file `<root>/ojh/ojh-env.sh` and machine config `<root>/ojh/machine.yaml` once (then keeps them), links `<repo>/.local/ojh` to `<root>/ojh` when the root is elsewhere, and runs `modules/train/install_env.sh` with them (the training extras, ③ Compare's and dgen's libraries, a test on one GPU).
+3. **Claude Code**: checks that `claude` is on PATH (it never runs it) and that `python3` is 3.9 or later.
+4. A short summary: what was done, what is left by hand, and the commands to start.
+
+A task needs no `resources.onejev` paths: `python` and `ojh_bin` default to the in-repo `onejev-harness/.venv/bin/python` and `.../ojh`, `machine` and `env_file` to the files `setup.sh` wrote (`rsi.rules.onejev_settings`; a task that sets them keeps them, a relative path is taken from the repository root). **Base models download on first use**: before a training (and before ③ Compare scores an untrained base) the framework checks ojh's model directory and, when the base is not there, runs `ojh fetch-base <base>` (the catalog's pinned revision, sha256 verified; `modules/common/bases.py`). The download runs detached, its pid and log in `<model_dir>/.fetch-<base>.pid` and `.log`, with a `downloading <base>` line every minute; a command cut off while it waits leaves it running, and the same command run again waits for it. elephant-1 is about 18 GB, joey-1 about 5 GB. To download bases ahead of time instead, add `--bases joey-1,elephant-1` to `setup.sh` (optional; default none).
+
+`rsi` itself needs no install, only Python 3.9 or later (standard library). The train command is `<repo root>/modules/train/train` by default, and the task definition's `resources.train_command` (an absolute path) can replace it; it is called with `PYTHONPATH=<repo root>` in the environment. Module agents are dispatched by the engine, which gives them the full text of `modules/<module>/SKILL.md` directly and does not rely on the skill links; the links let module owners run a module standalone in their own sessions. `modules/_template/` is the template for writing a module skill and needs no link.
 
 ## Getting started
 
-**In Claude Code**: once the skills are installed, just state your request, or call `/rsi-orchestrator` explicitly. The operator skill drafts the task definition (`task.json` and `TASK.md`) with you; after you confirm it, it runs `rsi init` and then `rsi run` in the background. When the run stops at a question for you, it relays the question and the options to you, records your own words with `rsi answer`, and runs `rsi run` again. It does not decide the flow.
+**In Claude Code**: once `setup.sh` has linked the skills, just state your request, or call `/rsi-orchestrator` explicitly. The operator skill drafts the task definition (`task.json` and `TASK.md`) with you; after you confirm it, it runs `rsi init` and then `rsi run` in the background. When the run stops at a question for you, it relays the question and the options to you, records your own words with `rsi answer`, and runs `rsi run` again. It does not decide the flow.
 
 **From the command line** (at the repository root; `python3 -m rsi --help` lists all commands):
 

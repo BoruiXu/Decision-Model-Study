@@ -92,7 +92,7 @@
   },
   "resources": {
     "gpus": 1,
-    "notes": "replace with real resources; optional resources.train_command (absolute path) overrides the default <repo root>/modules/train/train"
+    "notes": "replace with real resources; optional resources.train_command (absolute path) overrides the default <repo root>/modules/train/train; resources.onejev's python, ojh_bin, machine and env_file default to the in-repo onejev-harness that setup.sh built"
   },
   "eval_use_limit": 3,
   "delivery": {

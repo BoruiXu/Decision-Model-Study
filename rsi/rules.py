@@ -199,6 +199,52 @@ def adapter_path(task):
     return os.path.normpath(p if os.path.isabs(p) else os.path.join(REPO_ROOT, p))
 
 
+# The in-repo onejev-harness, and where setup.sh writes its machine config and env file: <repo>/.local/ojh, the
+# directory itself with setup.sh's default --root (<repo>/.local), else a link to <root>/ojh.
+OJH_DIR = os.path.join(REPO_ROOT, "onejev-harness")
+OJH_LOCAL = os.path.join(REPO_ROOT, ".local", "ojh")
+ONEJEV_PATHS = ("python", "ojh_bin", "machine", "env_file")
+
+
+def _task_path(value, command=False):
+    """A path a task gives: ~ and $VAR expanded, a relative one taken from the repository root. A value that names a
+    variable not set here stays as expanded so far (a caller that sources an env file expands the rest); a command
+    (command True: python, ojh_bin) without a "/" is a name looked up on PATH and stays as it is."""
+    s = os.path.expandvars(os.path.expanduser(str(value)))
+    if "$" in s or os.path.isabs(s) or (command and os.sep not in s):
+        return s
+    return os.path.normpath(os.path.join(REPO_ROOT, s))
+
+
+def onejev_settings(task):
+    """The task's resources.onejev with its paths resolved (docs/interfaces/task.md, resources.onejev); every other key
+    as the task gives it. python and ojh_bin: the task's (one of them given, the other is the file of that name in the
+    same directory), else the in-repo onejev-harness's <repo>/onejev-harness/.venv/bin/python and .../ojh. machine: the
+    task's, else $RSI_ONEJEV_MACHINE. With the in-repo ojh, a machine or env_file still unset is the file setup.sh
+    writes (OJH_LOCAL/machine.yaml, OJH_LOCAL/ojh-env.sh) once it exists. Unset or null keys stay out (ojh then finds
+    its machine config itself: $OJH_MACHINE, ~/.config/onejev-harness/machine.yaml, else inferred)."""
+    o = dict((task.get("resources") or {}).get("onejev") or {})
+    for k in ONEJEV_PATHS:
+        if o.get(k):
+            o[k] = _task_path(o[k], command=k in ("python", "ojh_bin"))
+        else:
+            o.pop(k, None)
+    venv = os.path.join(OJH_DIR, ".venv", "bin")
+    if "python" not in o and "ojh_bin" not in o:
+        o["python"], o["ojh_bin"] = os.path.join(venv, "python"), os.path.join(venv, "ojh")
+    elif "ojh_bin" not in o:
+        o["ojh_bin"] = os.path.join(os.path.dirname(o["python"]), "ojh")
+    elif "python" not in o:
+        o["python"] = os.path.join(os.path.dirname(o["ojh_bin"]), "python")
+    if "machine" not in o and os.environ.get("RSI_ONEJEV_MACHINE"):
+        o["machine"] = _task_path(os.environ["RSI_ONEJEV_MACHINE"])
+    if o["ojh_bin"] == os.path.join(venv, "ojh"):
+        for k, name in (("machine", "machine.yaml"), ("env_file", "ojh-env.sh")):
+            if k not in o and os.path.isfile(os.path.join(OJH_LOCAL, name)):
+                o[k] = os.path.join(OJH_LOCAL, name)
+    return o
+
+
 def verbatim_paths(task):
     """The task's input.verbatim, [] when absent: the state paths ("[]" for list items, e.g. "messages[].content")
     whose text is a row's own request, never edited by data generation or prompt variation."""

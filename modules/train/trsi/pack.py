@@ -41,7 +41,7 @@ import yaml
 
 from . import __version__
 from .candidate import Candidate, config_request, file_sha256
-from .config import RunConfig, rows_file
+from .config import RunConfig, framework_paths, rows_file
 from .harness import TrialResult, scoring_lock_settings
 from .metrics import ece
 
@@ -281,10 +281,7 @@ def metrics(run: RunConfig, manifest: dict, cand: Path) -> dict:
 def _policy_tools():
     """dpolicy's apply module and fit_policy, and rsi.rules.policy_settings: <REPO>/modules/common and <REPO> go on
     sys.path first (trsi collect runs with only modules/train on it; modules/common ahead of anything installed)."""
-    for p in (str(REPO), str(REPO / "modules" / "common")):
-        if p in sys.path:
-            sys.path.remove(p)
-        sys.path.insert(0, p)
+    framework_paths()
     from dpolicy import apply as policy_apply
     from dpolicy.fit import fit_policy
     from rsi.rules import policy_settings

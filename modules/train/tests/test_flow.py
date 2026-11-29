@@ -2,6 +2,7 @@
 import errno
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -247,6 +248,21 @@ def test_env_file_sets_the_ojh_path(env, monkeypatch):
                        "root": str(env.ojh_root)})
     code, out, err = env.trsi("launch", env.run, "--start", "--seed", 0, "--gpus", 0)
     assert code == 0, err
+    assert env.n_calls() == 1
+
+
+def test_a_missing_base_is_fetched_before_its_check_or_training(env, monkeypatch):
+    shutil.rmtree(env.root / "models" / "elephant-1")
+    monkeypatch.setenv("FAKE_OJH_FETCH_FAIL", "1")
+    code, _, err = env.trsi("launch", env.run, "--start", "--seed", 0, "--gpus", 0)
+    assert code == 2 and "ojh fetch-base elephant-1 failed (exit 1)" in err and "cannot reach the Hub" in err
+    assert env.n_calls() == 0                                          # no training without its base
+    monkeypatch.delenv("FAKE_OJH_FETCH_FAIL")
+    code, out, err = env.trsi("check", env.run, "--ojh")               # ojh check's plan-only loads the base too
+    assert code == 0 and "base elephant-1: downloading elephant-1" in out, err
+    code, out, err = env.trsi("launch", env.run, "--start", "--seed", 0, "--gpus", 0)
+    assert code == 0 and "downloading" not in out, err
+    assert (env.root / "fetches.txt").read_text().split() == ["elephant-1"] * 2   # the failed one, then one download
     assert env.n_calls() == 1
 
 

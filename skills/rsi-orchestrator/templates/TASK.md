@@ -87,7 +87,7 @@ Note: `rsi` keeps a spend ledger of all four (`docs/interfaces/spend.md`): GPU h
 
 ## Resources (`resources`)
 
-The machines, models, quotas and so on available. The location of the train command goes into `train_command` (optional, an absolute path); when not written, `<repo root>/modules/train/train` is used; that is, `resources.train_command`:
+The machines, models, quotas and so on available. The location of the train command goes into `train_command` (optional, an absolute path); when not written, `<repo root>/modules/train/train` is used; that is, `resources.train_command`. Training runs in the in-repo onejev-harness that `setup.sh` built: `resources.onejev` needs no `python`, `ojh_bin`, `machine` or `env_file` (write them only to use another onejev-harness installation), only the starting config `default_config` and the GPU-hour estimates `estimate`; the GPU numbers allowed go into `resources.gpu_ids`:
 
 ## Evalset use limit (`eval_use_limit`)
 

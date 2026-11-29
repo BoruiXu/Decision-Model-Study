@@ -49,12 +49,14 @@ def test_a_registered_baseline_is_reused(tmp_path, brief_with_registered_lr):
 def test_the_launcher_picks_its_python(tmp_path, brief, task):
     b = json.loads(open(brief).read())
     b["compare"]["python"] = None
+    b["resources"] = {"onejev": {"python": "/nowhere/bin/python"}}
     write_json(tmp_path / "none.json", b)
     args = ["--outdir", str(tmp_path), "--mode", "first"]
     subprocess.run([str(RUN), "--brief", str(tmp_path / "none.json")] + args, check=True)
     assert handback(tmp_path) == {
         "status": "failed", "artifacts": [], "marker": None, "questions": [],
-        "notes": "compare needs a Python with scikit-learn: set compare.python or resources.onejev.python"}
+        "notes": "compare's Python /nowhere/bin/python is not an executable: set compare.python or "
+                 "resources.onejev.python, or build the in-repo onejev-harness with setup.sh"}
     task["compare"] = {"baselines": ["foo"]}
     write_json(tmp_path / "task.json", task)
     b["resources"] = {"onejev": {"python": sys.executable}}

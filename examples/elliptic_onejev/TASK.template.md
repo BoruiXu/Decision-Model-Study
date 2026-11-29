@@ -85,16 +85,12 @@ How a state becomes numbers for ③ Compare's CPU baselines and for data generat
 
 ## Resources (`resources`)
 
-The train command `train_command` is `<REPO_ROOT>/modules/train/train`; onejev-harness's python, ojh, machine config and environment file, the starting config when there is no best version (joey-1's single-GPU default recipe), and the GPU hours one joey-1 training and one elephant-1 training (③ Compare's team recipe) are estimated to take; the GPU numbers allowed:
+The train command `train_command` is `<REPO_ROOT>/modules/train/train`; onejev-harness is the in-repo one (`resources.onejev` names no `python`, `ojh_bin`, `machine` or `env_file`: they default to `<REPO_ROOT>/onejev-harness/.venv/bin/python`, `.../ojh` and the machine config and environment file `setup.sh` wrote; set them only to use another installation); the starting config when there is no best version (joey-1's single-GPU default recipe), and the GPU hours one joey-1 training and one elephant-1 training (③ Compare's team recipe) are estimated to take; the GPU numbers allowed:
 
 ```json
 {
   "train_command": "<REPO_ROOT>/modules/train/train",
   "onejev": {
-    "python": "<OJH_PYTHON>",
-    "ojh_bin": "<OJH_BIN>",
-    "machine": "<OJH_MACHINE>",
-    "env_file": "<OJH_ENV_FILE>",
     "default_config": {"base": "joey-1", "recipe": null, "overrides": {}, "seed": 0, "max_steps": null},
     "estimate": {"joey-1": "<JOEY1_GPU_HOURS>", "elephant-1": "<ELEPHANT1_GPU_HOURS>"}
   },

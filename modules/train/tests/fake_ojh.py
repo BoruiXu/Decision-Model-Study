@@ -1,7 +1,7 @@
 """A stand-in for `ojh` in tests: `run` writes a finished harness-style run directory at once (run.lock.yaml, gpus.json,
 result.json, DONE and the selected checkpoint, plus the merged model when the experiment asks for a LoRA merge, an
 unselected checkpoint and deletion_candidates.json), `check` prints ok, `cleanup <run_dir> --confirm` deletes the
-deletion candidates. The checkpoint holds fake_model.json, which tests/fake_scorer.py reads. Every run's
+deletion candidates, `fetch-base <name>` makes <model_dir>/<name> (model_dir of --machine, else of $OJH_MACHINE). The checkpoint holds fake_model.json, which tests/fake_scorer.py reads. Every run's
 train-s<seed>.log has one step line (step 5 of 32, 0.2 h left).
 
 Environment:
@@ -13,6 +13,8 @@ Environment:
   FAKE_OJH_PENDING  "1": leave the run unfinished (no DONE)
   FAKE_OJH_SLEEP    seconds `run` sleeps after printing its JSON (it touches $FAKE_OJH_OUT/sleeping first)
   FAKE_OJH_CLEANUP_SKIP  "1": `cleanup` skips every candidate (and says so on stderr)
+  FAKE_OJH_FETCHES  a file that gets one line per `fetch-base` call (the base's name)
+  FAKE_OJH_FETCH_FAIL  "1": `fetch-base` fails
 """
 import argparse
 import hashlib
@@ -45,6 +47,15 @@ def main() -> int:
                 continue
             shutil.rmtree(c["path"])
             print(f"deleted {c['path']}")
+        return 0
+    if a.cmd == "fetch-base":   # the positional is the base's name
+        with open(os.environ["FAKE_OJH_FETCHES"], "a") as f:
+            f.write(f"{a.exp}\n")
+        if os.environ.get("FAKE_OJH_FETCH_FAIL") == "1":
+            print("huggingface_hub.errors.LocalEntryNotFoundError: cannot reach the Hub", file=sys.stderr)
+            return 1
+        machine = Path(a.machine or os.environ["OJH_MACHINE"])
+        (machine.parent / yaml.safe_load(machine.read_text())["model_dir"] / a.exp).mkdir(parents=True)
         return 0
     exp = yaml.safe_load(Path(a.exp).read_text())
     if a.cmd == "check":

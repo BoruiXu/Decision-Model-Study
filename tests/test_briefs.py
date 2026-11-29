@@ -12,6 +12,7 @@ import fixtures
 import test_dashboard as TD
 import test_skills as TS
 from rsi import briefs as B
+from rsi.rules import onejev_settings
 from rsi.workspace import RsiError, Workspace
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -171,8 +172,9 @@ class TestInputs(BriefCase):
         self.assertEqual(set(b["inputs"]) - set(trials) - {search, best},
                          {"task", "trainset", "valset", "best_candidate", "plan"})
         self.assertEqual((b["search_space"], b["search"], b["resources"], b["checkin_minutes"], b["train_command"]),
-                         (task["search_space"], task["search"], {"onejev": {"python": "/x/python"}, "gpu_ids": [0, 2]},
+                         (task["search_space"], task["search"], {"onejev": onejev_settings(task), "gpu_ids": [0, 2]},
                           30, "fixture-trainer"))
+        self.assertEqual(b["resources"]["onejev"]["ojh_bin"], "/x/ojh")      # resolved: python's sibling
         text = B.render_brief(b)
         for word in ('"seed": [0, 1]', '"gpu_ids": [0, 2]', "a check-in every 30 minutes (the feedback starts with "
                      "`# Check-in`"):
@@ -349,7 +351,7 @@ class TestInputs(BriefCase):
         b = self.brief("data", purpose="trainset")
         self.assertEqual(b["inputs"]["best_candidate"], ws.path(ws.version(ws.state["best"])["candidate_id"]))
         self.assertIn("-m dgen", b["dgen"]); self.assertEqual(b["features"], {"adapter": None, "constraints": []})
-        self.assertEqual(b["resources"], {"gpu_ids": [2, 3], "onejev": {"python": "/v/bin/python"}})
+        self.assertEqual(b["resources"], {"gpu_ids": [2, 3], "onejev": onejev_settings(task)})
         self.assertIn("Data generation tool: `%s`" % b["dgen"], B.render_brief(b))
         self.assertFalse([k for k in b["inputs"] if k.startswith(("evalset", "testset"))])
         denied = B.denied_paths(ws, b)
@@ -358,7 +360,8 @@ class TestInputs(BriefCase):
         path = os.pathsep.join(os.path.join(REPO, *p) for p in (("modules", "data"), ("modules", "common"), ()))
         self.assertEqual(B.dgen_command({"resources": {"onejev": {"python": "/v/bin/python"}}}),
                          "PYTHONPATH=%s /v/bin/python -m dgen" % path)
-        self.assertEqual(B.dgen_command({}), "PYTHONPATH=%s python3 -m dgen" % path)
+        self.assertEqual(B.dgen_command({}), "PYTHONPATH=%s %s -m dgen"      # the in-repo onejev-harness's venv
+                         % (path, os.path.join(REPO, "onejev-harness", ".venv", "bin", "python")))
 
     def test_data_refresh_gets_the_task_and_plan_issues(self):
         self.refreshed(data_issue=True)
