@@ -1,128 +1,188 @@
-# Decision Model RSI framework
+# Decision Model RSI Framework
 
-This is a general RSI harness that builds a decision model from a one-sentence request and keeps improving it. The user describes the decision task in a prompt (for example "given a transaction, decide whether to allow it, block it or send it to a person"), and an operator session turns the request into a task definition; from there on **the main flow is written in code**: the flow engine in `rsi run` decides the next step from the workspace state, dispatches the modules in the order ① Data → ② Train & tune → ③ Compare → ④ Deliver → ⑤ Judge & decide (each one an agent, except ③ Compare: fixed code that trains baselines and reports the candidate against them, never a gate, on only when the task definition has a `compare` section), validates and registers their hand-backs, decides promotions, moves the rounds on and checks the stop. Every turn of the loop produces a candidate version, and the judge module decides whether it is better than the current best version. An LLM appears in only two places: inside the modules, and at the few decision points the code defines (by default code chooses there by rule). The plan and design of the change are in [docs/plan.md](docs/plan.md), the engine's interface in [docs/interfaces/engine.md](docs/interfaces/engine.md), and the original layered design in [docs/design.md](docs/design.md).
+This framework builds a decision model from a plain request and keeps improving it, round after round. You describe the decision, for example "given a transaction, decide whether to allow it, block it or send it to a person", and confirm a task definition that an operator session drafts with you. From then on a flow engine written in code runs the loop. It dispatches agents that make the data, train and tune the model, deliver it and judge it. It checks and registers what they hand back, and it decides by fixed rules whether a new candidate replaces the current best version. An LLM works only inside the modules and at a few decision points that the code defines. The framework uses only the Python standard library and is not tied to any task, machine or model backend.
 
-The framework uses only the Python standard library and is not tied to any particular task, machine or model backend; the task definition of each run gives those.
+## Why the loop is code
 
-## Layout
+Almost every self-improving or automated ML engineering system that publishes its internals is an outer loop in code that calls LLM operators, for example FunSearch, AlphaEvolve, DGM, AIDE, AIRA2, MLE-STAR, R&D-Agent and AI Scientist v2. When an LLM schedules the loop itself, it tends to end early, skip steps, repeat work and miss when to stop. Rules written in a prompt get skipped or worked around, and an LLM that evaluates and selects its own models can game the evaluation. At the same time, AIRA2 shows that agents with more freedom inside a module produce better results.
 
-| Path | Description |
+This framework therefore puts into code everything that has clear rules, would contaminate the results when done wrong, or must be reproducible. Work that needs understanding, diagnosis or creativity goes to agents. Thresholds and resources that vary by task go into the task definition, which you confirm. [docs/plan.md](docs/plan.md) gives the full split.
+
+## How it works
+
+![The main flow of a run with five stages, the promote-or-keep check, the stop check, the plan and the milestone release](docs/images/flow.png)
+
+*Each round runs ① to ⑤, then code decides promote or keep and checks the stop. Fills show who acts at each step.*
+
+Each round runs the stages ① Data → ② Train & tune → ③ Compare → ④ Deliver → ⑤ Judge & decide, starting at the round's entry module.
+
+- **① Data** gets or generates the data and checks its quality. Round 1 also produces the valset, the evalset and the sealed testset.
+- **② Train & tune** searches the task's search space for how to train, trains every trial in the background and packs each finished trial as a candidate. The best candidate on the valset that passes the train gate goes on.
+- **③ Compare** runs only when the task definition has a `compare` section. It is fixed code that trains baselines and reports the candidate against them on the valset. It is a report and never a gate.
+- **④ Deliver** packages the candidate behind a prediction interface and runs it on the evalset inputs, which carry no labels.
+- **⑤ Judge & decide** holds the evalset labels. It scores the delivery, compares it with the current best version and the baselines, recommends promote or keep, and attributes each failure to one module.
+
+After ⑤ the code applies the task's promotion rule to the registered numbers and records promote or keep. It then checks the stop conditions, which are the target, the round limit, the number of rounds in a row without promotion, the budget and a stop you ask for. When the run goes on, ⑤ writes the next round's plan, you approve it, and the next round enters at ①, ② or ④ as the plan names. When the run stops with a best version, you decide whether a milestone release scores it on the sealed testset. The run ends with a run report and the best version's model package.
+
+| What | Who decides |
 |---|---|
-| `rsi/` | Command-line entry and the code of the mechanical steps (validation, registration, promotion decisions, moving rounds on, the run report, and so on) |
-| `rsi/cli.py` | Registration and dispatch of the `rsi` subcommands |
-| `rsi/flow.py` | The main-flow state machine: `next_action(ws)` is a read-only pure function that returns the next action (shared by the pages and the engine) |
-| `rsi/engine.py`, `rsi/decisions.py` | The main loop of `rsi run` (dispatches, registering hand-backs, returns, long jobs, the run log); decision points, default choices, asking the user and `rsi answer` |
-| `rsi/briefs.py` | The module briefs the code builds (`rsi brief`) and the format and checks of `handback.json` |
-| `rsi/runners/` | Runners: `claude` (a headless Claude Code session), `mock` (scripts for tests), `manual` (a person fills the output directory), `code` (a code module's fixed command, e.g. compare's; the engine picks it for those dispatches) |
-| `rsi/__main__.py` | Lets `python3 -m rsi` work |
-| `rsi/schemas/` | JSON schemas of the artifact kinds and the task definition |
-| `skills/rsi-orchestrator/` | A thin "operator" skill: drafts the task definition with the user, runs `rsi run`, relays the questions waiting for an answer and records the answers with `rsi answer`, relays progress; it does not decide the flow. `templates/` holds the task description template, a filled-in task definition example and a description of the brief's structure |
-| `modules/data/`, `modules/train/`, `modules/deliver/`, `modules/judge/` | One folder per module, each kept by its module owner: the entry skill `SKILL.md` (the engine gives its full text to the module agent when it dispatches it; fixed inputs, outputs, gates and how to run it standalone), plus the module's own code, references and tests. `modules/train/` is the train module: the `trsi` command line, the train command `train` and `reference/`; see its `README.md` |
-| `modules/common/` | Standard-library components the modules share, not a module: `features` (a row's state as numbers for baselines and data generation, the task's features adapter), `bases.py` (base models fetched on demand) |
-| `onejev-harness/` | The training harness `ojh` (merged in with its history): OneJev pinned, its skills, its own `setup.sh`; built by `setup.sh` |
-| `setup.sh` | One command that sets a machine up: skills, the training environment, checks (see "From a fresh clone") |
-| `modules/_template/SKILL.md` | The template of a module skill |
-| `docs/design.md` | Top-level design |
-| `docs/interfaces/` | Interface descriptions of the artifact kinds: overview, task definition, data, models, delivery, evaluation and plan, experiment records, module inputs and outputs, and the flow engine (`engine.md`: actions, the dispatch and decision records in STATE, decision points, runners, exit codes, locks) |
-| `docs/superpowers/plans/` | Implementation plans |
-| `tests/` | Standard-library unittest tests |
+| Stage order, the next module to dispatch, closing a round, opening the next round, stopping | Code (`rsi/flow.py`, `rsi/rules.py`) |
+| Metrics, baselines, intervals, gates, the candidate sent to evaluation, promotion | Code. Modules compute their numbers with `rsi score`, and registration recomputes them and refuses a mismatch |
+| The inputs each module may read and the structured part of its brief | Code (`rsi/briefs.py`) |
+| Data, training method, packaging, failure analysis, the next round's plan | Module agents |
+| What to do after a failed gate or a refused hand-back | Code by default, which sends the work back to the same agent session with the reason. A task can let a decision agent choose instead. You are asked once the return limit is used up, except for ③ Compare, which is skipped |
+| The task definition, each plan, going over budget, refreshing the evalset, using the sealed testset, deleting artifacts | You |
 
-## From a fresh clone
+![Architecture with you and the operator skill, the flow engine, the modules, the workspace and the GPU jobs](docs/images/architecture.png)
 
-On the machine that runs the loop (a GPU machine for real runs; module agents, training and ③ Compare all run there):
+*Blue boxes are Claude Code sessions, purple boxes are fixed code, green boxes are files and the pink box is the background GPU jobs.*
+
+`rsi run` is the flow engine. At each step it calls `next_action`, a pure function of the workspace state, and carries out the action it returns. To dispatch a module, the engine writes a brief into a new output directory and starts the module agent there as a headless Claude Code session, with the module's `SKILL.md` and the brief as its prompt. The agent writes its artifacts and a `handback.json`. The engine validates and registers the artifacts and rewrites the progress pages. A module that trains starts the job in the background and hands back with the path of a completion marker, and the engine resumes the same session once the marker appears. ③ Compare has no agent, so the engine runs its fixed command under the same protocol. The operator skill is optional. It drafts the task with you, runs `rsi run`, relays the questions and records your answers, but it never decides the flow.
+
+## Key concepts
+
+**Workspace.** One directory holds the whole state of a run. It contains `STATE.json`, the append-only `registry.jsonl`, the registered artifacts under `artifacts/`, the engine's working files under `work/` and the progress pages. Since all state lives there, `rsi run` can be interrupted at any time. Running it again picks up where it stopped and never dispatches or registers anything twice.
+
+**Artifacts and the registry.** Every hand-over is an artifact directory of a known kind, such as `trainset`, `candidate`, `delivery`, `evaluation`, `plan` or `record`, with a `manifest.json`. Registration validates the directory against its schema, recomputes every reported number, checks the gates and the overlap between sets, copies it into `artifacts/<id>/` and appends one line to the registry. The evalset and the sealed testset are moved in whole, so only the judge module reads their labels. [docs/interfaces/README.md](docs/interfaces/README.md) lists the kinds and their fields.
+
+**Rounds and versions.** A round runs from its entry module to ⑤ and ends with one decision, promote or keep. A promoted candidate becomes the next version, `V1`, `V2` and so on, so the current best version only gets better or stays. Each search of the train module counts as one attempt, and a round has at most `stop.max_attempts_per_round` attempts, 3 by default. When no candidate has passed the train gate by then, the round is closed as keep.
+
+**Gates.** Code checks each module's output at registration. A trainset must pass the task's quality checks. A candidate passes the train gate only when its valset primary metric is strictly better than every baseline the task lists. A delivery must reproduce the candidate's valset predictions row by row. An evaluation's recommendation must agree with the promotion rule.
+
+**Sealed testset and milestone.** The valset stays fixed after round 1, so every comparison uses one ruler. The evalset decides promotion and has a use limit, after which a refresh needs your approval. The sealed testset is used only by a milestone release, which runs when a stop condition holds, a best version exists and you say yes.
+
+**Long jobs and check-ins.** A module starts long training or inference in the background and hands back `long_job` with the path of its completion marker. Without check-ins, `rsi run` exits with code 11 and you run it again once the marker exists. With `flow.checkin_minutes` set, `rsi run` keeps waiting and resumes the module's session on that schedule to look at the job. When the run is stopped, the engine terminates the job through the pid file the module writes next to the marker.
+
+**Budget.** A spend ledger counts four resources against optional caps in the task's `budget`, namely GPU hours, dollars of the LLM calls that generate data, dollars of the agent sessions, and annotation items. Once a cap is reached, the run stops after the current round's decision. With the `over_budget` approval in the task, you are also asked before more data, training or comparison work is dispatched. [docs/interfaces/spend.md](docs/interfaces/spend.md) describes the ledger.
+
+## Quick start
+
+Real runs need a GPU machine, since module agents, training and ③ Compare all run there. `rsi` itself needs only Python 3.9 or later, and module agents need Claude Code.
 
 ```bash
 git clone <this repository> rsi && cd rsi
-bash setup.sh --root /big/disk/rsi   # skills, the training environment below /big/disk/rsi/ojh, checks; safe to rerun
-claude                               # once: log in to Claude Code
-# prepare the task's data on this machine, then write the task (with /rsi-orchestrator in Claude Code, or by hand
-# from skills/rsi-orchestrator/templates/ or an example such as examples/elliptic_onejev/)
-PYTHONPATH=$PWD python3 -m rsi validate task <task dir>
-PYTHONPATH=$PWD python3 -m rsi init <ws> --task <task dir>
-PYTHONPATH=$PWD python3 -m rsi run <ws>
+bash setup.sh --root /big/disk/rsi   # skills, the training environment, checks; safe to rerun
+claude                               # once, to log in to Claude Code
 ```
 
-`setup.sh` (`bash setup.sh --help`; `--check` changes nothing and prints what it would do; `--bases <name,...>` also downloads those bases now):
+`setup.sh` symlinks the skills into `~/.claude/skills`, builds the in-repo training harness `onejev-harness` below `--root`, and checks `claude` and `python3`. `--check` prints what it would do without changing anything, and `--skip-env` leaves out the training environment on a machine that only runs the tests. Base models download on first use. [Setup](docs/reference.md#setup) in the reference describes every step.
 
-1. **Skills**: symlinks `skills/rsi-orchestrator` and `modules/{data,train,deliver,judge}` (as `rsi-<module>`), plus onejev-harness's `skills/*`, into `--skills-dir` (default `~/.claude/skills`; a project's `.claude/skills/` works too). A link that points elsewhere is replaced; a real directory of the same name is never touched (it says so and skips it). Links, not copies: the operator skill resolves its own SKILL.md to the real path and walks up to the directory that holds `rsi/cli.py`, which it takes as `<repo root>`, and the links stay current after `git pull`.
-2. **Training environment** (left out with `--skip-env`, e.g. on a laptop that only runs the mock tests): the in-repo onejev-harness (`onejev-harness/`, the training harness `ojh`) is built with its own `setup.sh` (uv, Python 3.11, the venv, pinned packages, OneJev; no root needed), every directory it writes (uv, Python, venv, caches, base models, runs, temporary files) below `<root>/ojh`. `--root` defaults to `<repo>/.local` (git-ignored); on a machine whose home disk is small, pass a big disk. It writes ojh's env file `<root>/ojh/ojh-env.sh` and machine config `<root>/ojh/machine.yaml` once (then keeps them), links `<repo>/.local/ojh` to `<root>/ojh` when the root is elsewhere, and runs `modules/train/install_env.sh` with them (the training extras, ③ Compare's and dgen's libraries, a test on one GPU).
-3. **Claude Code**: checks that `claude` is on PATH (it never runs it) and that `python3` is 3.9 or later.
-4. A short summary: what was done, what is left by hand, and the commands to start.
+Next, prepare the task's data on this machine and write the task. In Claude Code, state your request or call `/rsi-orchestrator`, and the operator skill drafts `task.json` and `TASK.md` with you. To write them by hand, start from `skills/rsi-orchestrator/templates/` or from the [Elliptic++ example](examples/elliptic_onejev/README.md). The train command defaults to `<repo root>/modules/train/train`, and the task's `resources.train_command` can replace it.
 
-A task needs no `resources.onejev` paths: `python` and `ojh_bin` default to the in-repo `onejev-harness/.venv/bin/python` and `.../ojh`, `machine` and `env_file` to the files `setup.sh` wrote (`rsi.rules.onejev_settings`; a task that sets them keeps them, a relative path is taken from the repository root). **Base models download on first use**: before a training (and before ③ Compare scores an untrained base) the framework checks ojh's model directory and, when the base is not there, runs `ojh fetch-base <base>` (the catalog's pinned revision, sha256 verified; `modules/common/bases.py`). The download runs detached, its pid and log in `<model_dir>/.fetch-<base>.pid` and `.log`, with a `downloading <base>` line every minute; a command cut off while it waits leaves it running, and the same command run again waits for it. elephant-1 is about 18 GB, joey-1 about 5 GB. To download bases ahead of time instead, add `--bases joey-1,elephant-1` to `setup.sh` (optional; default none).
-
-`rsi` itself needs no install, only Python 3.9 or later (standard library). The train command is `<repo root>/modules/train/train` by default, and the task definition's `resources.train_command` (an absolute path) can replace it; it is called with `PYTHONPATH=<repo root>` in the environment. Module agents are dispatched by the engine, which gives them the full text of `modules/<module>/SKILL.md` directly and does not rely on the skill links; the links let module owners run a module standalone in their own sessions. `modules/_template/` is the template for writing a module skill and needs no link.
-
-## Getting started
-
-**In Claude Code**: once `setup.sh` has linked the skills, just state your request, or call `/rsi-orchestrator` explicitly. The operator skill drafts the task definition (`task.json` and `TASK.md`) with you; after you confirm it, it runs `rsi init` and then `rsi run` in the background. When the run stops at a question for you, it relays the question and the options to you, records your own words with `rsi answer`, and runs `rsi run` again. It does not decide the flow.
-
-**From the command line** (at the repository root; `python3 -m rsi --help` lists all commands):
+Then run the loop from the repository root.
 
 ```bash
-python3 -m rsi validate task <task dir>          # the task directory holds task.json and TASK.md
-python3 -m rsi init <ws> --task <task dir>        # create the workspace, write and open the progress pages
-python3 -m rsi run <ws>                            # default --runner claude: each module is a headless Claude Code session
-# Exit code 10: waiting for your answer. The question and the options are in the printed line, and in "What the run waits for" on the progress page
+export PYTHONPATH=$PWD
+python3 -m rsi validate task <task dir>       # the directory holds task.json and TASK.md
+python3 -m rsi init <ws> --task <task dir>     # creates the workspace and opens the progress page
+python3 -m rsi run <ws>                        # runs until it needs you, waits for a long job, or ends
+# exit code 10: the run waits for your answer; the printed line gives the question and its options
 python3 -m rsi answer <ws> <option> --by <your name> --quote "<your own words>"
-python3 -m rsi run <ws>                            # go on until the end (exit code 0)
+python3 -m rsi run <ws>                        # goes on; exit code 0 once the run has ended
 ```
 
-`rsi run` runs for a long time (it waits while module agents work); you may interrupt it at any time, and running it again picks up where it left off. `rsi brief <ws> <module>` prints the brief a module would get now (built by code from the workspace state, no dispatch record needed), for checking or for dispatching by hand: `rsi run --runner manual` only writes the brief and waits until `handback.json` appears in the output directory. Note that module agents get all permissions by default; see the known limitations below.
+## What a run looks like
 
-Once `rsi init` has created the workspace, it writes the progress pages and opens the overview `<ws>/dashboard.html` in the default browser: at the top are the questions waiting for your answer in Claude (shown only when there are some), then the standing workflow diagram (the five stages, with `③ Compare (off)` when the task has no `compare` section, plus the top-level check and stop & deliver; the current step is highlighted and has one more line of module progress, e.g. "configs 3/3"; ③, once done, has one more line with the round's strongest baseline and the candidate's delta over it on the valset, e.g. "vs gbdt Δ+0.031") and three cards: current best (plus the best candidate of this round on the valset), how far from the stop, and what the run waits for; further down come "What is running now" (each open dispatch: which launch, check-ins, the completion marker, and the module's `progress.json`: summary, facts, trial table and update time, marked when stale), "Agent judgement" (the notes and questions of the latest 6 hand-backs), "GPU" (the task's `resources.gpu_ids` or all GPUs: GPU memory, utilisation, processes of this user and of other users, from `<ws>/work/gpus.json`, which `rsi run` takes while it waits) and "Recent events" (the latest 10 entries of the event log). `<ws>/dashboard/` holds three secondary pages: `rounds.html` (rounds and artifacts: one block per round, the newest round expanded), `events.html` (the event log, newest first) and `report.html` (the run report: `REPORT.md` shown as Markdown). The top bar shows the run status and the run's total time (like the run report, counted from the first `rsi run`, or from `rsi init` when there has been no run; while running it is counted live by the browser's clock); each round's title shows that round's elapsed time. The status is "● running" only while an `rsi run` is running (holds `<ws>/work/run.lock`); otherwise it is "waiting for rsi run" or what the run waits for (the user's answer, a long job, a manual hand-back, stopped). The four pages reload every 5 seconds; after that, a successful `rsi init`, `register`, `promote`, `close-round`, `approve`, `next`, `stop` or `report` rewrites them all (a failed write only prints `warning: dashboard not updated: <reason>` on stderr and does not affect the command). Set the environment variable `RSI_NO_BROWSER=1`, or pass `--no-open` to `rsi init` or `rsi dashboard`, to not open the browser; without a graphical display, open the file yourself.
+`rsi run` prints a status line on stderr whenever the state changes, and every few minutes while it waits.
 
-## Commands
+```
+20:23 round 1 ② Train & tune d-0001 · training 3 trials (GPUs 0, 4, 6) · configs 3/3 · GPU hours 1.3/8 · incumbent c4339e55d6 (lr 5e-6) · next check-in 20:46
+```
+
+Its exit code says where it stopped.
+
+| Exit code | Meaning | Next step |
+|---|---|---|
+| 0 | The run has ended and `REPORT.md` is written | Read the report |
+| 10 | Waiting for your answer | `rsi answer`, then `rsi run` |
+| 11 | Waiting for a long job's completion marker | `rsi run` once the marker exists |
+| 12 | Waiting for a manual hand-back (`--runner manual`) | Fill the output directory, then `rsi run` |
+| 13 | `--max-steps` used up | `rsi run` again |
+| 1 | Refused or an error, with the state unchanged | Act on the error message |
+
+The progress page `<ws>/dashboard.html` reloads every 5 seconds. It shows the questions waiting for you, a workflow diagram of the five stages with the current step marked, the current best version, how far the run is from a stop, what each running module reports, the agents' latest notes, GPU use and recent events. Three more pages under `<ws>/dashboard/` list the rounds and their artifacts, the event log and the run report. `rsi status <ws>` prints the same state as text.
+
+When the run stops, `REPORT.md` gives the stop reason, each round's decision, the versions with the best version's model package and evaluation report, milestone results, the experiment records and the budget used. When no version was promoted, the report opens with "No releasable version was produced".
+
+## Commands at a glance
 
 | Command | What it does |
 |---|---|
-| `rsi init` | Creates a workspace and writes the task definition |
+| `rsi init` | Creates a workspace from a task directory and writes the progress pages |
 | `rsi validate` | Validates an artifact directory against its kind's schema |
-| `rsi register` | Registers an artifact in the workspace registry and prints its registered id; for a delivery with decision-flip rows the task allows, it appends `(decision mismatches: <rows>)` to the line; the artifact directory is copied into the workspace, while an evalset, a testset or a corpus is moved in (after registration the source directory no longer exists, and the producing module keeps no labels); for a trainset, candidate or search, the module gate's result follows the id in brackets. Each round registers at most `stop.max_attempts_per_round` (default 3) searches: one search counts as one attempt, and its trial candidates do not count separately. The metrics, baselines, train gate, deltas and intervals that candidates and evaluation reports state are recomputed by the definitions of `rsi score`, and a mismatch is refused; metric and baseline names `rsi` does not know are not checked, and `(not verified: <names>)` is appended to the line |
-| `rsi status` | First line `now: <status line>`: what the run is doing now, the same line `rsi run` prints on stderr; then the workspace state and the current round, the stop settings in effect (defaults marked `(default)`), the attempts of this round (`attempts: <used> of <limit>`, with a hint to run `rsi close-round` when they are used up and no candidate passed the train gate), then a `best delivery on current evalset:` line (the current best version's delivery on the current evalset; after an evalset refresh without one it says to deliver again first), with ③ Compare on a `compare: <comparison id> (vs <strongest baseline> Δ<primary metric> <delta on the valset>)` line for the current round (report only), and last the artifacts registered this round with their gate results (deliveries with `predictions_test` are marked as milestones) |
-| `rsi promote` | Decides this round's evaluation by the task definition's promotion rule: prints `promote V<n>: reason` or `keep: reason`; once per round |
-| `rsi approve` | Records a user approval (`--by`, `--quote` the user's own words; `--ref <plan id>` when approving a plan); while the run waits for this approval, it also counts as the answer (clears the waiting question and records a decision) |
-| `rsi answer` | Answers the question the run waits for: `rsi answer <ws> <option> [--ref <question id>] --by <name> --quote <user's own words>`; the option must be one the question gives (printed when `rsi run` stops, together with the question id `q-NNNN`; a `--ref` that is not the question waiting now is refused). Approval questions: `approve` records the approval, `stop` stops the run, `revise` (plan) sends the user's words back to rsi-judge to change the plan; when a hand-back's candidates would go over the compute budget, that hand-back is not registered for now and `over_budget` is asked first; after `approve` the next `rsi run` registers the same hand-back (without training again), this round goes on to its decision and then the run stops on the budget; decision-point questions: `resume`, `new_session`, `close_round`, `stop` (plus `train` and `data` when the train gate failed, and `skip` for a compare dispatch: close it as skipped and go on without ③), where `close_round`, `stop` and `skip` take effect at once and the others are carried out by the next `rsi run`; milestone: `yes` / `no`; questions a module asks in its hand-back are answered `answered`: none of the artifacts of this hand-back is registered before the answer, the next `rsi run` sends the user's words back to the same session of the module that asked, and only its new hand-back is registered. The answer is recorded in STATE's `decisions` and `<ws>/work/run.jsonl`; prints `answered <question>: <option> (by <name>; <what happens next>)` |
-| `rsi next` | Refuses first when this round has a registered evaluation without a promotion decision (asks for `rsi promote`); then checks the stop conditions, and when one holds prints `stop: reason` and stops; otherwise opens the next round and prints `round <n>: <module>`. Refuses when this round has no decision, pointing to `rsi promote` or `rsi close-round` |
-| `rsi check-stop` | Only prints `stop: reason` or `continue: reason`; changes no state |
-| `rsi close-round` | Closes this round when it has no candidate to evaluate (e.g. the attempts are used up and still no candidate passed the train gate): `--reason` is required; recorded as keep (`keep`), counted in the completed rounds and the rounds in a row without promotion; the next plan's `evaluation_id` is null; the round's dispatches that failed and whose long jobs may still run are closed first, and their long jobs are terminated after the save (see "Stopping mid-run" in docs/interfaces/engine.md) |
-| `rsi stop` | Records a stop when the user asks to end the run (`--by`, `--quote` the user's own words); allowed at any time, refused once stopped; prints `stop: user requested: <words>` |
-| `rsi report` | Prints the run report (Markdown), or writes it into a file with `--out <file>`; changes no state, but every call rewrites the progress pages. When no version was promoted it opens with "No releasable version was produced"; when the run has not stopped it is a progress report; it includes the total time (from the first `rsi run`, or from `rsi init` when there has been no run, also stating when the workspace was created) and each round's elapsed time; with ③ Compare on, a `### ③ Compare (round n)` subsection per round (the candidate against its strongest baseline on the valset and the evalset, and the comparison's table) and, in the milestone section, a line per baseline on the sealed testset |
-| `rsi dashboard` | Rewrites the progress pages: the overview `<ws>/dashboard.html` and `rounds.html`, `events.html`, `report.html` under `<ws>/dashboard/` (it reads `rsi`'s own state and registry, plus `REPORT.md`, the `## Questions for the user` section of `work/notes.md`, `work/run.jsonl`, the process id in `work/run.lock` and the directory listing of `work/`), prints the overview's absolute path and opens it in the browser; `--no-open` only rewrites |
-| `rsi brief` | Prints a module's brief (Markdown): input paths, output directory, budget, commands and the hand-back format, all built by code from the workspace state; `--purpose` gives the dispatch's purpose. When the engine dispatches, it writes the same brief as `brief.md` and `brief.json` into the output directory |
-| `rsi run` | The engine runs the main flow by itself: it dispatches module agents by `next_action` of `rsi/flow.py` (`--runner claude` by default, a headless Claude Code session; `mock` uses the mock scripts in `--mock-dir`; `manual` only writes the brief and waits for `handback.json` to appear in the output directory), registers hand-backs and makes decisions by the code's defaults, until it must ask the user, wait for a long job, wait for a manual hand-back, the run ends or `--max-steps` (default 200) is used up, and prints why it stopped (one line; with `--json`, `{"status": ..., "reason": ...}`). Each action and result is logged in `<ws>/work/run.jsonl`, and the progress pages are rewritten after each step; while it waits for an agent, and while it waits for a long job with check-ins on (`flow.checkin_minutes`), it takes a GPU snapshot (`<ws>/work/gpus.json`) and rewrites the pages every `flow.page_refresh_seconds` (default 60) seconds; without check-ins, an `rsi run` waiting for a long job stops with exit code 11, and the pages are updated only by the next `rsi` command (or `rsi dashboard`). When the state changes, and every `flow.status_minutes` (default 5) minutes while it waits, it prints a status line on stderr, e.g. `20:23 round 1 ② Train & tune d-0001 · training 3 trials (GPUs 0, 4, 6) · configs 3/3 · GPU hours 1.3/8 · incumbent c4339e55d6 (lr 5e-6) · next check-in 20:46` (stdout is unchanged; with `--json` it still holds only the one JSON object). You may interrupt it at any time; running it again picks up where it left off, without dispatching or registering twice. Exit codes below |
-| `rsi score` | Needs no workspace: `--task <task.json> --labels <label rows> --predictions <predictions>` computes the known metrics the task lists by the definitions fixed in code; add `--train <trainset rows.jsonl>` for the baselines, and `--compare <other predictions>` (with `--clusters <inputs.jsonl>`) for the primary metric's delta and its paired cluster bootstrap interval, and `--baselines-on evalset|testset --baseline <dir>`… (with `--clusters`) for ③ Compare's baselines as an evaluation reports them (`baselines_eval` or `baselines_test`, the whole object); prints one JSON object. Modules use it for the numbers they report, and `rsi register` recomputes them by the same definitions at registration and refuses a mismatch (see "Metric definitions" in docs/interfaces/task.md) |
+| `rsi run` | Runs the flow engine until it needs you, waits for a long job, or the run ends |
+| `rsi answer` | Records your answer to the question the run waits for, in your own words. When a module asked the question, none of the artifacts of this hand-back is registered until the next `rsi run` sends your answer back to the same session |
+| `rsi approve` | Records an approval in your own words |
+| `rsi stop` | Ends the run at your request |
+| `rsi status` | Prints what the run is doing now and the state of the current round |
+| `rsi dashboard` | Rewrites the progress pages and opens the overview |
+| `rsi report` | Prints the run report, or writes it with `--out` |
+| `rsi brief` | Prints the brief a module would get now |
+| `rsi score` | Computes metrics, baselines and deltas by the definitions fixed in code |
+| `rsi register` | Registers an artifact, which the engine does for every hand-back |
+| `rsi promote`, `rsi close-round`, `rsi next`, `rsi check-stop` | The round's rule steps, which `rsi run` performs by itself |
 
-Promotion, the stop and whether the next round may start are all decided by these commands by rule (the rules are in `rsi/rules.py`); the orchestrating agent does not decide them itself. Exit codes: 0 on success (when `rsi register` registered the artifact but something needs a person's attention, e.g. the source directory of an evalset or testset could not be deleted, the id is printed on stdout as usual and a note starting with `warning:` goes to stderr; the exit code is still 0); when a precondition does not hold the command refuses with exit code 1, the error says which step is missing, and the state is unchanged; when the command line is wrong (a missing argument, a missing required option such as `--reason`, `--by` or `--quote`, an unknown subcommand or a value out of its choices) argparse prints the usage and exits with code 2. The exit code of `rsi run` says where it stopped: 0 the run has ended (stopped, with the report written), 10 waiting for the user's answer, 11 waiting for a long job's completion marker, 12 waiting for a manual hand-back, 13 `--max-steps` used up; 1 when refused or on an error (with `--json` the status is `done`, `waiting_user`, `waiting_long_job`, `waiting_manual`, `max_steps` or `error`).
+`python3 -m rsi --help` lists every command. [Commands](docs/reference.md#commands) in the reference gives the full semantics, the refusals and the exit codes.
 
-Once the run has stopped (`rsi next` hit a stop condition, or `rsi stop`), only `rsi approve <ws> delete` (cleanup) and `rsi register <ws> record <dir>` (last experiment records) are allowed; other approvals and registrations, `rsi promote`, `rsi close-round`, `rsi next` and `rsi stop` are all refused. The read-only `rsi status`, `rsi check-stop` and `rsi report`, which changes no state (it rewrites the progress pages), work at any time.
+## Module contract
+
+Each module lives in `modules/<module>/` with its entry skill `SKILL.md` and its own code, references and tests, kept by its owner. How a module works inside is up to the owner, while its interface is fixed. A module agent follows these steps.
+
+1. Read `brief.md` or `brief.json` in its output directory, and read only the paths the brief's `inputs` list.
+2. Write each artifact as a subdirectory of the output directory, with a `manifest.json` whose `id` is null.
+3. Check each artifact with `rsi validate` and compute every reported number with `rsi score`. Modules run no other `rsi` command.
+4. Write `handback.json` with `status`, which is `ok`, `failed` or `long_job`, and with `artifacts`, `marker`, `notes` and `questions`.
+5. For a long job, write the job's pid into `<marker>.pid`, hand back `long_job`, and let the job write the completion marker when it ends.
+6. Hand in a `record` for every improvement experiment. A module may also keep `progress.json` for the progress page and append what it spends to `spend.jsonl`.
+
+When the engine sends work back, the same session gets a `feedback-<k>.md` that says why. An owner can run a module standalone on copies of registered artifacts, as its `SKILL.md` describes. A new module starts from [modules/_template/SKILL.md](modules/_template/SKILL.md). [docs/interfaces/modules.md](docs/interfaces/modules.md) lists every module's inputs, outputs and gates.
+
+## Repository layout
+
+| Path | Content |
+|---|---|
+| `rsi/` | The `rsi` command line and the flow engine, with briefs, runners, registration, metrics, rules, progress pages and the report |
+| `skills/rsi-orchestrator/` | The operator skill and its templates |
+| `modules/` | One folder per module (`data`, `train`, `compare`, `deliver`, `judge`), shared components in `common/` and the module template in `_template/` |
+| `onejev-harness/` | The training harness `ojh` that ② and ③ train with |
+| `examples/` | The Elliptic++ example task and the mock modules the tests use |
+| `docs/` | Design, plan, reference and interface documents, and the figures in `docs/images/` |
+| `tests/` | Standard-library unittest tests |
+| `setup.sh` | Sets a machine up in one command |
+
+[Repository layout](docs/reference.md#repository-layout) in the reference describes each part in more detail.
 
 ## Known limitations
 
-Module agents have all permissions (`claude -p --dangerously-skip-permissions`) and run on the same machine as the workspace, so technically they can read the labels of the evalset and testset in the workspace. The isolation relies on the brief giving only the paths needed, on the module skills' conventions, and on the read-deny rules the `claude` runner passes automatically from the brief (`--disallowedTools`: the whole directory of a registered artifact the brief does not give, the other files of a dataset of which only some files are given, the output directories of data's other dispatches, all denied for both Read and Edit; decision agents have a list too; the list is recorded in the dispatch record's `denied`); the metric recomputation at registration guarantees that the reported numbers are real, but cannot stop "peeking at the labels to tune the model". When stronger isolation is needed later, a runner that runs modules in a container or as a separate user can be added. The deny rules are only a guard against the agent's own tools (Read, Edit and commands such as `cat` that name a file) reading by mistake, not isolation: the child processes it starts (`open()` in `python`, `grep -r`, `find`, `cp`, and so on) are not restricted; a workspace path containing `( ) * ? [` is refused at launch; the `mock`, `manual` and `code` runners only record the list and do not enforce it.
+- Module agents run with all permissions on the same machine as the workspace. Read-deny rules built from each brief stop the agent's own file tools from reading data it should not see, but they do not stop the child processes it starts. Metric recomputation keeps the reported numbers real, but it cannot stop an agent from peeking at labels.
+- After round 1, only the operator's `chmod 000` keeps the raw data out of the agents' reach. Labelled copies elsewhere on the machine are not protected.
+- Module agents load your Claude Code configuration, including your user settings, the `CLAUDE.md` files above the output directory and your memory. `runner.claude.setting_sources` limits only the settings files.
 
-Raw data and labelled copies: after the data module's first round, the raw data (the task's `data.sources`) is kept out only by the operator's `chmod 000` once the corpus is registered (the line in "Running" of the orchestrator skill that waits in the background for the corpus to be registered and then locks it); without the lock, later agents can still read it through child processes. Labelled copies elsewhere on the same machine (copies of the raw data, download directories, workspaces of earlier runs) are not on the read-deny list and are not locked. A data dispatch for an approved evalset refresh gets the whole corpus, which holds the labels of the sealed testset and of earlier evalsets: it uses the corpus only through `dset refresh` and does not open it itself, which rests on convention.
-
-Module agents also carry your Claude Code configuration: `claude -p` reads your user settings (hooks, permissions, MCP servers) as usual, the project settings and `CLAUDE.md` of every directory above the output directory, and your memory. The task definition's `runner.claude.setting_sources` (some of `user`, `project`, `local`, passed to `--setting-sources`) can limit which settings files are read; `CLAUDE.md` and memory are not affected by it (see "Runners" in docs/interfaces/engine.md).
+[Known limitations](docs/reference.md#known-limitations) in the reference gives the full text.
 
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -q
 ```
 
-## Walkthrough
+The suite needs only the Python standard library and passes on Python 3.9 and later. It runs mock modules in place of agents, so it calls no model and needs no GPU. `tests/test_e2e.py` drives real `rsi` commands through two rounds, a milestone release and a run that stops after three rounds without promotion, and [the walkthrough](docs/reference.md#walkthrough-of-the-end-to-end-test) in the reference follows it step by step. The modules' own tests run with pytest, as `modules/train/README.md` and `modules/compare/SKILL.md` describe.
 
-`tests/test_e2e.py` uses the fictional binary task `spam-check` and synthetic artifacts generated by `tests/fixtures.py` to go, through real `python -m rsi` commands, through two rounds, a milestone release and a run in which three rounds bring no promotion, without running any real module. The numbers in the synthetic candidates and evaluation reports are computed by `rsi/metrics.py` from synthetic predictions (for example by making a few rows wrong), and registration recomputes and checks them as usual:
+## Documentation
 
-```bash
-python3 -m unittest discover -s tests -p test_e2e.py -v
-```
-
-The flow it shows:
-
-1. Round 1: `init`, then the testset, evalset, valset and trainset are registered in turn (their row ids do not overlap), then a candidate, a delivery and an evaluation; `rsi promote` prints `promote V1`; after a plan (entry module `train`) is registered, `rsi next` is refused while it is not approved, and after `rsi approve ... plan` it prints `round 2: train`.
-2. Round 2: a new candidate, delivery and evaluation are registered (the primary metric gets worse); `rsi promote` prints `keep`; after a plan is registered and approved, `rsi next` prints `stop:` because the task definition has `stop.patience: 1`, and `rsi status` shows that the run has stopped.
-3. Milestone release: once round 1 has promoted V1, `stop.target` is reached and `rsi check-stop` prints `stop:`; after a `use_testset` approval is recorded, a delivery of the V1 candidate on the evalset and testset inputs is registered, and after another approval a milestone evaluation (`uses_testset` true, with `metrics_test`, recommending keep); `rsi promote` refuses it, and `rsi next` prints `stop:`.
-4. Three rounds without promotion: the task definition leaves out `patience` (default 3). Each round registers three searches (each with two trial candidates that fail the train gate, and their search); the fourth search is refused (`3 of 3 attempts used`), `rsi status` hints at `rsi close-round`, and `rsi next` is refused and points to `rsi promote` or `rsi close-round`; `rsi close-round` closes the round. The first two rounds register a plan whose `evaluation_id` is null and move on to the next round after it is approved (entry `data`, which registers a new trainset); after the third round is closed, `rsi check-stop` and `rsi next` both print `stop:` (patience 3), and `rsi report --out` writes a failure report that opens with "No releasable version was produced".
-5. Three out-of-order cases: `promote` is refused without an evaluation; an evaluation whose recommendation disagrees with the rule's decision is refused at registration; a trainset that overlaps the evalsets is refused at registration.
+| Document | What it covers |
+|---|---|
+| [docs/reference.md](docs/reference.md) | Setup in detail, every command, exit codes and refusals, the progress pages, known limitations, the end-to-end walkthrough |
+| [docs/design.md](docs/design.md) | The original layered design, the five modules, the data split and the three levels of RSI |
+| [docs/plan.md](docs/plan.md) | Why the main flow moved into code, what is fixed and what is left to agents, the decision points |
+| [docs/interfaces/README.md](docs/interfaces/README.md) | Artifact kinds, common manifest fields, the workspace layout and row formats |
+| [docs/interfaces/engine.md](docs/interfaces/engine.md) | The flow engine, with actions, dispatch records, decision points, runners, stopping, exit codes and locks |
+| [docs/interfaces/task.md](docs/interfaces/task.md) | Every field of the task definition and the metric definitions |
+| [docs/interfaces/modules.md](docs/interfaces/modules.md) | Each module's inputs, outputs and gates, and who sees which labels |
+| [datasets](docs/interfaces/datasets.md), [models](docs/interfaces/models.md), [compare](docs/interfaces/compare.md), [delivery](docs/interfaces/delivery.md), [evaluation](docs/interfaces/evaluation.md), [record](docs/interfaces/record.md) | The fields of each artifact kind |
+| [progress](docs/interfaces/progress.md), [spend](docs/interfaces/spend.md) | A module's progress file and the spend ledger |
+| [skills/rsi-orchestrator/SKILL.md](skills/rsi-orchestrator/SKILL.md) | How the operator runs a task, relays questions and handles problems |
+| [modules/train/README.md](modules/train/README.md) | The train module, its `trsi` command line and its environment |
+| [examples/elliptic_onejev/README.md](examples/elliptic_onejev/README.md) | A three-round example that starts from raw data |
+| [onejev-harness/README.md](onejev-harness/README.md) | The training harness |
+| [docs/images/make_figures.py](docs/images/make_figures.py) | The script that draws the figures on this page |

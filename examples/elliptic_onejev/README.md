@@ -62,7 +62,7 @@ Below, `<REPO_ROOT>` is the deployed framework repository, `<W>` this run's work
 
 ### 0. Set the machine up
 
-As in "From a fresh clone" of the repository's `README.md`: `git clone` the repository to `<REPO_ROOT>`, run `bash <REPO_ROOT>/setup.sh --root <a directory on a big disk>` (the skills, the in-repo onejev-harness with its venv, caches and base models below `<root>/ojh`, the training libraries, checks; safe to rerun), and log in to Claude Code once (`claude`). The base models download on first use: joey-1 (about 5 GB) before the first `trsi check` or training, elephant-1 (about 18 GB) before ③ Compare's team recipe trains; add `--bases joey-1,elephant-1` to the `setup.sh` command to download them now instead.
+As in "Quick start" of the repository's `README.md` (every step in "Setup" of `docs/reference.md`): `git clone` the repository to `<REPO_ROOT>`, run `bash <REPO_ROOT>/setup.sh --root <a directory on a big disk>` (the skills, the in-repo onejev-harness with its venv, caches and base models below `<root>/ojh`, the training libraries, checks; safe to rerun), and log in to Claude Code once (`claude`). The base models download on first use: joey-1 (about 5 GB) before the first `trsi check` or training, elephant-1 (about 18 GB) before ③ Compare's team recipe trains; add `--bases joey-1,elephant-1` to the `setup.sh` command to download them now instead.
 
 ### 1. Prepare the raw data
 
