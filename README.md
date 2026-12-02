@@ -2,12 +2,6 @@
 
 This framework builds a decision model from a plain request and keeps improving it, round after round. You describe the decision, for example "given a transaction, decide whether to allow it, block it or send it to a person", and confirm a task definition that an operator session drafts with you. From then on a flow engine written in code runs the loop. It dispatches agents that make the data, train and tune the model, deliver it and judge it. It checks and registers what they hand back, and it decides by fixed rules whether a new candidate replaces the current best version. An LLM works only inside the modules and at a few decision points that the code defines. The framework uses only the Python standard library and is not tied to any task, machine or model backend.
 
-## Why the loop is code
-
-Almost every self-improving or automated ML engineering system that publishes its internals is an outer loop in code that calls LLM operators, for example FunSearch, AlphaEvolve, DGM, AIDE, AIRA2, MLE-STAR, R&D-Agent and AI Scientist v2. When an LLM schedules the loop itself, it tends to end early, skip steps, repeat work and miss when to stop. Rules written in a prompt get skipped or worked around, and an LLM that evaluates and selects its own models can game the evaluation. At the same time, AIRA2 shows that agents with more freedom inside a module produce better results.
-
-This framework therefore puts into code everything that has clear rules, would contaminate the results when done wrong, or must be reproducible. Work that needs understanding, diagnosis or creativity goes to agents. Thresholds and resources that vary by task go into the task definition, which you confirm. [docs/plan.md](docs/plan.md) gives the full split.
-
 ## How it works
 
 ![The main flow of a run with five stages, the promote-or-keep check, the stop check, the plan and the milestone release](docs/images/flow.png)
@@ -174,7 +168,7 @@ The suite needs only the Python standard library and passes on Python 3.9 and la
 |---|---|
 | [docs/reference.md](docs/reference.md) | Setup in detail, every command, exit codes and refusals, the progress pages, known limitations, the end-to-end walkthrough |
 | [docs/design.md](docs/design.md) | The original layered design, the five modules, the data split and the three levels of RSI |
-| [docs/plan.md](docs/plan.md) | Why the main flow moved into code, what is fixed and what is left to agents, the decision points |
+| [docs/plan.md](docs/plan.md) | What the code fixes and what is left to agents, and the decision points |
 | [docs/interfaces/README.md](docs/interfaces/README.md) | Artifact kinds, common manifest fields, the workspace layout and row formats |
 | [docs/interfaces/engine.md](docs/interfaces/engine.md) | The flow engine, with actions, dispatch records, decision points, runners, stopping, exit codes and locks |
 | [docs/interfaces/task.md](docs/interfaces/task.md) | Every field of the task definition and the metric definitions |
